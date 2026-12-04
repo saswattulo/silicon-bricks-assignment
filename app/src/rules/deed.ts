@@ -1,19 +1,25 @@
-// Title deed (chanote) area, in Thai units or square metres, compared with the drawn plot.
-// 1 rai = 4 ngan = 400 square wah = 1,600 m²; 1 square wah = 4 m².
+// Title deed area compared with the drawn plot. Bangkok: chanote in Thai units, 1 rai = 4 ngan =
+// 400 square wah = 1,600 m², 1 square wah = 4 m². Bhubaneswar: Record of Rights (RoR) in acres,
+// 1 acre = 100 decimals = 4,046.86 m².
+export const ACRE_M2 = 4046.8564224
+
 export interface Deed {
-  unit: 'thai' | 'sqm'
+  unit: 'thai' | 'sqm' | 'acre'
   rai: number
   ngan: number
   wah: number // square wah, may have decimals
   sqm: number
+  acre?: number // acres, may have decimals (0.0125 acre = 1.25 decimals)
 }
 
-export const EMPTY_DEED: Deed = { unit: 'thai', rai: 0, ngan: 0, wah: 0, sqm: 0 }
+export const EMPTY_DEED: Deed = { unit: 'thai', rai: 0, ngan: 0, wah: 0, sqm: 0, acre: 0 }
 
 const n = (v: number) => (Number.isFinite(v) && v > 0 ? v : 0)
 
 export function deedArea(d: Deed): number {
-  return d.unit === 'sqm' ? n(d.sqm) : n(d.rai) * 1600 + n(d.ngan) * 400 + n(d.wah) * 4
+  if (d.unit === 'sqm') return n(d.sqm)
+  if (d.unit === 'acre') return n(d.acre ?? 0) * ACRE_M2
+  return n(d.rai) * 1600 + n(d.ngan) * 400 + n(d.wah) * 4
 }
 
 export interface DeedCheck {

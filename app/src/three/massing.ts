@@ -4,9 +4,9 @@ import * as THREE from 'three'
 import earcut from 'earcut'
 import type * as maplibregl from 'maplibre-gl'
 import type { MultiPoly, Pt, Ring } from '../geo/geom'
-import { bbox, difference, insetMP, mpArea } from '../geo/geom'
+import { bbox, difference, insetMP, mpArea, signedDistToLine } from '../geo/geom'
 import type { LocalFrame } from '../geo/frame'
-import { type Concept, type Envelope, type Floor, clipToPlane, planeHeight } from '../rules/engine'
+import { type Concept, type Envelope, type Floor, clipToPlane, planeHeight, planeOffset } from '../rules/engine'
 
 type ZFn = (p: Pt) => number
 
@@ -69,8 +69,8 @@ export function envelopeGeometry(env: Envelope): THREE.BufferGeometry {
     pushTriangles(pos, flatTop, () => z1)
     pushTriangles(pos, slope, (p) => Math.min(z1, planeHeight(pl, p)))
     // walls; split edges where the plane crosses z1 so the top polyline is exact
-    const dCut = z1 / 2 - pl.width
-    const sd = (p: Pt) => planeHeight(pl, p) / 2 - pl.width
+    const dCut = planeOffset(pl, z1)
+    const sd = (p: Pt) => signedDistToLine(p, pl.a, pl.b)
     pushWalls(
       pos,
       R,

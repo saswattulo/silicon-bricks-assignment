@@ -25,9 +25,14 @@ export function sunPosition(date: Date, lat: number, lng: number): Sun {
   return { altitude, azimuth }
 }
 
+/** Local clock time in a zone utcOffset hours ahead of UTC (no DST) to a Date. month is 0-11. */
+export function localDate(year: number, month: number, day: number, hour: number, utcOffset: number): Date {
+  return new Date(Date.UTC(year, month, day, 0, 0) + (hour - utcOffset) * 3600000)
+}
+
 /** Bangkok local time (UTC+7, no DST) to a Date. month is 0-11. */
 export function bangkokDate(year: number, month: number, day: number, hour: number): Date {
-  return new Date(Date.UTC(year, month, day, 0, 0) + (hour - 7) * 3600000)
+  return localDate(year, month, day, hour, 7)
 }
 
 /** Ground offset (east, north metres) of the shadow of a point 1 m high. Null when the sun is down. */

@@ -14,6 +14,10 @@ import {
   roadSetback,
 } from '../rules/engine'
 import { FAR_TABLE } from '../rules/zones'
+import { CITY_LIST, CITIES, type CityId } from '../rules/cities'
+import { rulesFor } from '../rules/cityRegistry'
+import { ZONES } from '../rules/zones'
+import { ACRE_M2 } from '../rules/deed'
 import type { CustomBuilding } from '../rules/systems'
 import BuildingSystem from './BuildingSystem'
 import DesignEditor from './DesignEditor'
@@ -23,6 +27,8 @@ import type { Deed } from '../rules/deed'
 import type { Mode } from '../map/MapView'
 
 interface Props {
+  city: CityId
+  setCity: (c: CityId) => void
   analysis: Analysis | null
   plotArea: number
   plot: Ring
@@ -99,6 +105,9 @@ export default function Panel(p: Props) {
     }
     document.querySelector('.panel')?.scrollTo({ top: 0 })
   }
+  const bb = p.city === 'bbsr'
+  const R = rulesFor(p.city)
+  const C = CITIES[p.city]
   const roadsCount = p.roads.filter(Boolean).length
   const active = a?.concepts.find((c) => c.id === p.conceptId)
   const fails = active ? active.checks.filter((k) => k.pass === false).length : 0
@@ -115,8 +124,8 @@ export default function Panel(p: Props) {
       <header className="brand">
         <div className="logo">▲</div>
         <div className="brandtext">
-          <h1>Plot Envelope · Bangkok</h1>
-          <p>Zoning envelope and concepts in 3D</p>
+          <h1>Plot Envelope</h1>
+          <p>{C.name} zoning envelope and concepts in 3D</p>
         </div>
         <div className="exports">
           <button onClick={p.onShare} disabled={!!p.busy} title="Copy a link that opens this exact setup">
@@ -125,6 +134,13 @@ export default function Panel(p: Props) {
           <button className="primary" onClick={p.onPdf} disabled={!!p.busy || !a || !!a.error} title="Download a PDF report of this plot and all concepts">
             {p.busy === 'pdf' ? 'Making PDF…' : 'PDF report'}
           </button>
+        </div>
+        <div className="seg small citysw" role="group" aria-label="City">
+          {CITY_LIST.map((c) => (
+            <button key={c.id} className={p.city === c.id ? 'on' : ''} onClick={() => p.setCity(c.id)} title={`${c.name}, ${c.country}: ${c.zoneLabel}`}>
+              {c.name}
+            </button>
+          ))}
         </div>
         <div className="summary">
           <button onClick={() => setTab('plot')}>
@@ -158,23 +174,46 @@ export default function Panel(p: Props) {
         <>
           <section>
             <h2>Your plot</h2>
-            <div className="zone">
-              <div className="chip" style={{ background: '#8B5A2B' }}>ย.8</div>
-              <div>
-                <b>Very high-density residential</b>
-                <div className="muted">
-                  FAR 6 · open space 5% ·{' '}
-                  <a href="https://cityplangis.bangkok.go.th/" target="_blank" rel="noreferrer">
-                    check zone on BMA map
-                  </a>
+            {R ? (
+              <div className="zone">
+                <div className="chip" style={{ background: ZONES[C.zone].colour }}>{C.zone}</div>
+                <div>
+                  <b>{C.zoneLabel}</b>
+                  <div className="muted">
+                    FAR {L?.city ? (L.city.base < L.city.max ? `${fmt(L.city.base, 2)} to ${fmt(L.city.max, 2)}` : fmt(L.city.max, 2)) : 'by the rules'} ·{' '}
+                    <a href={C.zoneLink.href} target="_blank" rel="noreferrer">
+                      {C.zoneLink.text}
+                    </a>
+                  </div>
                 </div>
               </div>
-            </div>
+            ) : (
+              <div className="zone">
+                <div className="chip" style={{ background: '#8B5A2B' }}>ย.8</div>
+                <div>
+                  <b>Very high-density residential</b>
+                  <div className="muted">
+                    FAR 6 · open space 5% ·{' '}
+                    <a href="https://cityplangis.bangkok.go.th/" target="_blank" rel="noreferrer">
+                      check zone on BMA map
+                    </a>
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="stats">
               <div>
                 <span>Area</span>
                 <b>{fmt(p.plotArea)} m²</b>
-                <em>{rai(p.plotArea)}</em>
+                <em>
+                  {bb
+                    ? `${(p.plotArea / ACRE_M2).toFixed(3)} acre · ${fmt(p.plotArea / (ACRE_M2 / 100), 1)} decimal`
+                    : p.city === 'sha'
+                      ? `${fmt(p.plotArea / 666.667, 2)} mu`
+                      : p.city === 'bkk'
+                        ? rai(p.plotArea)
+                        : `${fmt(p.plotArea * 10.7639)} sq ft`}
+                </em>
               </div>
               <div>
                 <span>Corners</span>
@@ -189,11 +228,11 @@ export default function Panel(p: Props) {
               <button className={p.mode === 'edit' ? 'on' : ''} onClick={() => p.setMode(p.mode === 'edit' ? 'view' : 'edit')}>
                 {p.mode === 'edit' ? 'Done editing' : 'Edit corners'}
               </button>
-              <button onClick={p.resetDemo}>Demo plot</button>
+              <button onClick={p.resetDemo} title={C.demoNote}>Demo plot</button>
             </div>
-            <details className="fold" open={p.deed.rai + p.deed.ngan + p.deed.wah + p.deed.sqm > 0}>
-              <summary>Check against the title deed</summary>
-              <DeedInput deed={p.deed} setDeed={p.setDeed} drawnM2={p.plotArea} farCap={L?.farCap ?? null} />
+            <details className="fold" open={p.deed.rai + p.deed.ngan + p.deed.wah + p.deed.sqm + (p.deed.acre ?? 0) > 0}>
+              <summary>{bb ? 'Check against the RoR or sale deed' : p.city === 'bkk' ? 'Check against the title deed' : `Check against the ${C.deedLabel.toLowerCase()}`}</summary>
+              <DeedInput deed={p.deed} setDeed={p.setDeed} drawnM2={p.plotArea} farCap={L?.farCap ?? null} city={p.city} />
             </details>
           </section>
 
@@ -235,7 +274,9 @@ export default function Panel(p: Props) {
                             p.setRoads((prev) => prev.map((x, k) => (k === i && x ? { ...x, width: w } : x)))
                           }}
                         />
-                        <span className="muted">m wide · setback {fmt(roadSetback(r.width), 1)} m</span>
+                        <span className="muted">
+                          {p.city === 'bkk' ? `m wide · setback ${fmt(roadSetback(r.width), 1)} m` : 'm wide'}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -268,8 +309,15 @@ export default function Panel(p: Props) {
           />
           <label className="check">
             <input type="checkbox" checked={p.nearStation} onChange={(e) => p.setNearStation(e.target.checked)} />
-            Within 500 m of a BTS/MRT platform
+            {C.stationLabel}
           </label>
+          {bb && (
+            <p className="muted small">
+              Extra FAR (+25%, or +40% for offices and hotels) needs a plot over 2,000 m² on a road of 18 m or more, with zero-discharge drainage on site (ODA rule 35(5)).
+            </p>
+          )}
+          {C.stationHelp && <p className="muted small">{C.stationHelp}</p>}
+          {p.city === 'bkk' && (
           <label className="slider">
             <span>
               FAR bonus claimed <b>{p.bonusPct}%</b>
@@ -277,6 +325,7 @@ export default function Panel(p: Props) {
             <input type="range" min={0} max={20} step={5} value={p.bonusPct} onChange={(e) => p.setBonusPct(Number(e.target.value))} />
             <em className="muted">For rainwater retention or green building (cl.55-57), up to 20%.</em>
           </label>
+          )}
           {next('rules', 'Next: what the rules allow')}
         </section>
       )}
@@ -284,7 +333,54 @@ export default function Panel(p: Props) {
       {a?.error && <div className="error">{a.error}</div>}
       {!a && <div className="error">This plot shape could not be analysed. Try moving a corner.</div>}
 
-      {!building && tab === 'rules' && a && L && !a.error && (
+      {!building && tab === 'rules' && a && L && !a.error && R && (
+        <section>
+          <h2>What the rules allow</h2>
+          <div className="bigstat">
+            <span>Max floor area</span>
+            <b>{fmt(L.gfaCap)} m²</b>
+            <em>{L.gfaCapReason}</em>
+          </div>
+          <table className="rules">
+            <tbody>
+              {R.ruleRows(a, p.type).map((r) => (
+                <tr key={r.label}>
+                  <td>{r.label}</td>
+                  <td>
+                    {r.limit}
+                    {r.detail && <div className="muted small">{r.detail}</div>}
+                    <div className="muted small">{r.source}</div>
+                  </td>
+                </tr>
+              ))}
+              <tr>
+                <td>Buildable ground</td>
+                <td>
+                  <span className="dot" style={{ background: '#0e9f6e' }} />
+                  low-rise {fmt(a.low?.groundArea ?? 0)} m² · <span className="dot" style={{ background: '#2563eb' }} />
+                  high-rise {fmt(a.high?.groundArea ?? 0)} m²
+                  <div className="muted small">Ground inside the setbacks, before any coverage cap</div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+          {R.table && (
+            <details className="fold">
+              <summary>{R.table.title}</summary>
+              <div className="fartable">
+                {R.table.rows.map((z) => (
+                  <span key={z.label} className={L.city?.rowLabel.includes(`"${z.label}"`) ? 'on' : ''}>
+                    {z.label}: {z.value}
+                  </span>
+                ))}
+              </div>
+            </details>
+          )}
+          {next('designs', 'Next: see the designs')}
+        </section>
+      )}
+
+      {!building && tab === 'rules' && a && L && !a.error && !R && (
         <section>
           <h2>What the rules allow</h2>
           <div className="bigstat">
@@ -372,8 +468,7 @@ export default function Panel(p: Props) {
       )}
 
       <footer className="muted small">
-        Pre-design feasibility only, not a permit check. Rules: Bangkok Comprehensive Plan 2013, BMA Building Control Ordinance 2544,
-        Ministerial Regulations 33 and 55. Context: © OpenStreetMap contributors, OpenFreeMap.{' '}
+        Pre-design feasibility only, not a permit check. Rules: {C.rulesShort}. Context: © OpenStreetMap contributors, OpenFreeMap.{' '}
         <a href="https://github.com/saswattulo/silicon-bricks-assignment/blob/HEAD/docs/DECISIONS.md" target="_blank" rel="noreferrer">
           Sources and decisions
         </a>

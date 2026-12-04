@@ -1,4 +1,4 @@
-# Decisions log: Bangkok plot massing tool
+# Decisions log: plot massing tool (Bangkok, Bhubaneswar, Mumbai, Shanghai, San Francisco)
 
 Living record of what the rules are, where each number comes from, and every call made where the law or data was unclear. Newest decisions at the bottom of each section.
 
@@ -98,3 +98,167 @@ Note an easy trap: **Bangkok OSR is open space as a percentage of total floor ar
 - BKK Building Control Ordinance 2544: https://www.bsa.or.th/ (mirror) and https://download.asa.or.th/03media/04law/cba/bb/bb44-03.pdf
 - L/6 and L/8 explainer: https://realplusgroup.com/ (Real Plus, "ระยะร่นอาคารที่สร้างใน กทม L/6 และ L/8")
 - Pilot block ย.8-23 Thong Lo: Pruksa land listing PDF (static.pruksa.com)
+
+## 6. Bhubaneswar (added December 2026)
+
+The tool now has a city switch. Bangkok works exactly as before. Every other city is a rule set behind one interface (`app/src/rules/cityRules.ts`): FAR, per-edge setbacks by building height, coverage, an optional road height line, an optional mapped height limit, parking and extra checklist rows. The engine (`app/src/rules/engine.ts`, look for `cityRules`) builds the envelopes, the low-rise and tower concepts and the checklist from it the same way for every city. Bhubaneswar's tables are in `app/src/rules/bbsr.ts` and its rule set in `bbsrRules.ts`.
+
+### 6.1 Which law applies
+
+| Layer | Instrument | Status (checked 2026-12-04) | Used for |
+|---|---|---|---|
+| Planning and building | Odisha Development Authorities (Planning and Building Standards) Rules, 2020 ("ODA Rules"), under the ODA Act 1982 | In force in every development authority area, including the Bhubaneswar Development Authority (BDA). They replaced the BDA (P&BS) Regulations 2018. | FAR, setbacks, coverage, access, parking, plantation |
+| Amendments | ODA (P&BS) Amendment Rules 2023 (Gazette No. 2886, 26 Dec 2023); Amendment Rules 2025 (No. 468, 21 Feb 2025); Second Amendment Rules 2025 (No. 1603, 10 Jun 2025); Third Amendment Rules 2025 (No. 4917) and Amendment Rules 2026 (No. 2862, 30 Jun 2026) | All notified. The 2023, Third 2025 and 2026 amendments change documents, layouts and the land-use zoning tables (rules 27, 27A, Table 3B), not the numbers below. | Commercial base FAR 5 and +40% TOZ/MUZ (Feb 2025); no coverage cap for commercial, parking table (Jun 2025) |
+| Environment | MoEFCC EIA Notification 2006, Schedule item 8 | In force | Environmental clearance from 20,000 m² built-up |
+| Fire | Odisha Fire Prevention and Fire Safety Rules 2017 | In force | High-rise (15 m or more) needs a fire NOC (information row only) |
+| Airport | AAI colour-coded zoning map (CCZM) / NOCAS | In force | Height clearance near Biju Patnaik airport (information row only; not looked up) |
+
+### 6.2 Numbers modelled
+
+- **High-rise** means 15 m or more (rule 2(1)(lxxiii)). The low-rise concept stays under 15 m; the tower is 15 m or more.
+- **FAR follows the road, not the zone** (rule 35, Table 7). Read against the widest abutting road: under 6 m 1.5; 6 to under 9 m 2.0; 9 to 12 m up to 3.0; 12 to 18 m up to 4.0; 18 to 30 m up to 5.0; 30 to 60 m up to 6.0; 60 m and above up to 7.0. Base FAR is 2.0 (1.5 and 2.0 for the narrowest roads); the rest up to the maximum is bought as purchasable FAR or TDR (rule 35(3)). Commercial buildings (which include hotels, rule 2(1)(xxvii)) on roads of 18 m or more have a base FAR of 5 (rule 35(8), Feb 2025).
+- **TOZ / MUZ bonus** (rule 35(5)): +25% on the maximum FAR, +40% for commercial buildings (Feb 2025 proviso), only for plots over 2,000 m² on roads of 18 m or more. The "In a Transit Oriented Zone or Mixed Use Zone" switch on the Building step turns it on; the other conditions are checked automatically.
+- **Setbacks and coverage by height** (rule 33, Table 6), the same on every side, road side included: up to 12 m 2 m; over 12 and under 15 m 3 m; 15 to 18 m 4.5 m and coverage 50%; over 18 to 40 m 6 m and 40%; over 40 m 9 m and 40%. Since June 2025, commercial buildings (offices, hotels) have no coverage cap (rule 33(5)(i)).
+- **Access** (rule 31): every plot needs a 6 m road; hotels, office complexes and high-rise buildings need 12 m. A plot on a road under 6 m is reported as unbuildable.
+- **Parking** (rule 37, Table 9 as substituted in June 2025): parking area of 30% of the built-up area counted in FAR for apartments, hotels and offices. The engine converts it to cars at 30 m² each (aisles included) so it compares with the same supply count as Bangkok, and the checklist shows both cars and m².
+- **Open space and trees** (rule 30): half of the open space pervious; one tree per 80 m² of plot.
+- **Environmental clearance**: 20,000 m² to under 150,000 m² built-up is item 8(a); 150,000 m² or more is item 8(b).
+
+### 6.3 Calls where the law or data is unclear
+
+1. **Envelope as a union.** Table 6 sets one setback for the whole building from its total height, so a single building is a straight prism. The drawn high-rise envelope is the union of every legal building: 4.5 m in to 18 m, 6 m in to 40 m, 9 m in above. The checklist always tests the design against the one setback for its own height. The top of the envelope is drawn 6 m above the tallest concept (at least 48 m), because the ODA Rules set no height limit.
+2. **Tower setback row.** The tower concept is generated three times (4.5 m up to 18 m, 6 m up to 40 m, 9 m above) and the best passing one is shown.
+3. **FAR counts every floor.** Rule 35(7) leaves basements and stilt parking out of FAR. The concepts put parking in podium floors above ground, which do count, so the FAR shown is on the safe side.
+4. **Maximum FAR assumes buying.** The floor-area cap is the maximum permissible FAR; the checklist says how much floor area is above the free base FAR and has to be bought as purchasable FAR or TDR.
+5. **Not modelled:** low-risk buildings (plots up to 500 m², up to 10 m, no basement, in an approved layout: Table 5 setbacks and no FAR limit), the 2025 exemption of one road-side setback for commercial plots up to 4,000 m², the FAR incentive of +1.0 in approved layouts (rule 35(2A)), heritage and airport zones, and land-use permission from the BDA Comprehensive Development Plan. The panel links to BDA to check land use.
+6. **Demo plot.** 50 m × 44 m (about 2,200 m²) in Jayadev Vihar, on the east side of a local road (OSM tertiary), among houses. The road is taken as 12 m wide (FAR up to 4, and wide enough for a high-rise); confirm the right of way before relying on it. A first version sat on Nandankanan Road near NALCO Chhak, but OpenStreetMap has almost no buildings mapped there (3 in a 70 m strip, against 23 to 29 in a 150 m square in Jayadev Vihar or Saheed Nagar), so the 3D context looked empty. Buildings already on the plot are hidden on the map, as in Bangkok.
+7. **Surrounding buildings** come from the same OpenFreeMap / OpenStreetMap 3D layer as Bangkok. Coverage in Bhubaneswar is patchy: some areas have every house mapped, others (newer corridors such as Nandankanan Road) have very few. Bhubaneswar buildings in OSM have no height or level tags, so the map shows them at the default low height.
+10. **Tower generator.** The tower slab is kept under the Table 6 coverage cap, and if coverage leaves the podium too small for the 30% parking, top floors are dropped until parking is met.
+8. **Deed check** uses the Record of Rights area in acres (1 acre = 100 decimals = 4,046.86 m²), or m².
+9. **Sun study** uses India time (UTC+5:30).
+
+### 6.4 Sources
+
+- ODA (P&BS) Rules 2020, full text: https://urban.odisha.gov.in/sites/default/files/2021-05/ODA%20(PLANNING%20&%20BUILDING%20STANDARDS)%20RULES%202020_0.pdf (mirror on BDA: https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20200902_184256.pdf)
+- Amendment Rules 2023: https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20240821_184917.pdf
+- Amendment Rules 2025 (Feb): https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20250306_122804.pdf
+- Second Amendment Rules 2025 (Jun): https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20250616_145355.pdf
+- Third Amendment Rules 2025 (draft text): https://urban.odisha.gov.in/sites/default/files/2025-10/4363-H%26UD%20Dept..pdf
+- Amendment Rules 2026: https://urban.odisha.gov.in/sites/default/files/2026-07/2862-H%26UD%20DEPTT..pdf
+- BDA list of rules in force: https://www.bda.gov.in/notifications/act-rules
+- Low-risk building definition: ODA (Common Application Form) Rules 2016, https://sujog.odisha.gov.in/Deshboard/images/ODA%20CAF%20Rules,%202016.pdf
+
+## 7. Mumbai (added December 2026)
+
+Rule set: `app/src/rules/mumbai.ts`. Demo plot: the municipal market block in Dadar West, about 2,180 m², fronting Ranade Road Extension (taken as 12 m wide). Island City.
+
+### 7.1 Which law applies
+
+| Layer | Instrument | Used for |
+|---|---|---|
+| Planning and building | Development Control and Promotion Regulations for Greater Mumbai 2034 (DCPR 2034), in force from 13 November 2018, Maharashtra Urban Development Department | FSI, open spaces, height, parking |
+| Environment | MoEFCC EIA Notification 2006, item 8 | Clearance from 20,000 m² (information row) |
+| Fire | Maharashtra Fire Prevention and Life Safety Measures Act 2006; CFO NOC | High-rise information row |
+| Airport | AAI colour-coded zoning map | Information row, not looked up |
+
+### 7.2 Numbers modelled
+
+- **FSI by road width** (reg. 30, Table 12): zonal (basic) FSI plus premium FSI plus TDR. Island City: under 9 m 1.33; 9 to 12 m 2.0; 12 to 18 m 2.4; 18 to 27 m 2.7; 27 m and above 3.0. Suburbs: 1.0; 2.0; 2.2; 2.4; 2.5. The switch "In the Island City" picks the column. Zonal FSI is shown as the base.
+- **Front open space** (Table 18A): Island City 3 m for residential, 4.5 m for commercial; elsewhere 4.5 m.
+- **Side and rear open space** (reg. 41(2), Table A): H/5 of building height, H/4 on plots over 1,000 m², at least 3.6 m (4.5 m commercial); capped at 12 m for buildings to 70 m, H/4 capped at 16 m to 120 m, 20 m above.
+- **Height** (reg. 43): at most 3 × (road width + distance back from the road), modelled as a height line from the far side of the widest road. It is lifted once the building is set back 9 m (12 m on roads over 9 m).
+- **High-rise**: above 32 m.
+- **Parking** (reg. 44, Table 21): homes by carpet area (1 per 4 flats up to 45 m², 1 per 2 to 60 m², 1 per flat to 90 m², 2 above) plus 25% for visitors; starred hotels 1 per 100 m² of floor area; offices 1 per 37.5 m² up to 1,500 m² and 1 per 75 m² above; non-residential plus 10% for other vehicles (reg. 44(3)). The concept's flat size (35 m² by default) is read as carpet area.
+
+### 7.3 Calls
+
+1. Fungible compensatory area (up to 35% more, reg. 31(3)) is not drawn; concepts stay within FSI. The checklist notes it.
+2. The 9 m / 12 m lift of the height line: the text names roads up to 9 m and over 12 m; roads of 9 to 12 m are given the 12 m figure (the stricter reading).
+3. Hotels: the 2018 text reads 1 space per 100 m² for starred hotels; a later government copy reads 75 m². The 2018 figure is used; check before relying on it.
+4. Narrow deep plots: the tower generator also tries a slab running away from the road, because Mumbai plots are often narrow.
+5. Not modelled: recreational open space on larger layouts (reg. 27), redevelopment schemes under reg. 33, road widening, heritage, CRZ and the airport map.
+6. OpenStreetMap has the Dadar buildings mapped (about 24 in a 190 × 165 m box) but few heights.
+
+### 7.4 Sources
+
+- DCPR 2034 (MCGM, updated to 7 Dec 2018): https://dtp.maharashtra.gov.in/wp-content/uploads/2025/01/MUMBAI-DCPR.pdf
+- Table 21 as reproduced in a later government notification: https://mchi.net/wp-content/uploads/2022/07/18842fd15ab31b3aff2ff12f34b41dda.pdf
+
+## 8. Shanghai (added December 2026)
+
+Rule set: `app/src/rules/shanghai.ts`. Demo plot: a lilong block on the south side of Taikang Road, Dapuqiao, Huangpu, about 2,140 m², inside the Inner Ring. Taikang Road taken as 12 m.
+
+### 8.1 Which law applies
+
+| Layer | Instrument | Used for |
+|---|---|---|
+| Planning | 上海市城市规划管理技术规定（土地使用 建筑管理）, Shanghai Government Order No. 12 of 2003, amended by Order No. 52 of 2010 ("Technical Regulations") | Density, FAR, setbacks, height line, facade width, smallest plot, green space |
+| Parking | DG/TJ 08-7-2021 建筑工程交通设计及停车库（场）设置标准 (and the 2006/2014 editions for figures not read in 2021) | Parking |
+| Detailed plans | 控制性详细规划 (regulatory detailed plans) | Override Table 2 where approved; not available here |
+
+### 8.2 Numbers modelled
+
+- **Classes**: low-rise up to 10 m, multi-storey to 24 m, high-rise over 24 m.
+- **Density and FAR** (art. 14, Table 2, inside the Inner Ring): residential multi-storey 33% / 1.8, high-rise 25% / 2.5; commercial, office and hotel multi-storey 50% / 2.0, high-rise 50% / 4.0. Low-rise uses the multi-storey row.
+- **FAR cut** (art. 14, Table 3): without an approved detailed plan the Table 2 FAR is cut 20% (plots up to 1,000 m²), 15% (to 3,000), 10% (to 7,000), 5% (above). The switch "An approved detailed plan sets this plot's FAR" turns the cut off and uses Table 2 as it stands.
+- **From the road** (art. 34), by height h and road width D: h up to 24 m 3 m (D over 24 m: 5 m); to 60 m 8 m (10 m); to 100 m 10 m (15 m); above 15 m (20 m).
+- **From boundaries** (art. 33), Puxi inner-ring factors: residential north and south boundaries 0.5 × height (at least 6 m low-rise, 9 m multi-storey), high-rise 0.25 × height at least 12 m; east and west 0.25 × height (at least 2 m / 4 m), high-rise 0.2 × height at least 12 m. Non-residential: north and south 3 m / 5 m / 0.2 × height at least 12 m; east and west 6.5 m for a high-rise, otherwise 3 m (half the 6 m fire spacing).
+- **Height line** (art. 49): H ≤ 1.5 × (road red-line width + setback).
+- **Facade width** (art. 50): at most 80 m up to 24 m, 70 m to 60 m, 60 m above; measured along the road.
+- **Smallest plot** (art. 18): 2,000 m² for a high-rise home, 3,000 m² for a high-rise public building, 1,000 m² multi-storey, 500 m² low-rise home.
+- **Green space** (art. 54): a concentrated green area of at least 10% of a residential plot, 5% otherwise.
+- **Parking**: one space a home (2021 standard, "一户一位"); offices 0.6 per 100 m² (0.7 cap) in zone 1; hotels 0.5 per room (2006 table, three-star and above).
+
+### 8.3 Calls
+
+1. "Main orientation" boundaries are read as the north- and south-facing ones, because Shanghai homes face south; the edge's outward direction decides.
+2. Mid-rise residential boundary factor: the table gives minimums of 9 m (north/south) and 4 m (east/west); the 0.5 and 0.25 factors of the low-rise row are applied to it.
+3. Only inside the Inner Ring is modelled. The rows for between the rings (high-rise residential 25% / 2.0, high-rise commercial 45% / 3.5) are not wired in.
+4. Spacing to neighbouring homes (art. 23 to 31, winter-solstice sunlight) needs the neighbours' heights and windows and is shown as an information row.
+5. Open-space bonus (art. 20, up to 20% more floor area) and the sky-exposure area rule for tall frontages (art. 49(2)) are not modelled.
+6. OpenStreetMap coverage in central Shanghai is uneven: Lujiazui had 3 buildings in a 190 × 165 m box, the Taikang Road area 13.
+
+### 8.4 Sources
+
+- Technical Regulations (2010 text): https://ghzyj.sh.gov.cn/nw2522/20231011/cae7434a8d4f4323a0dadfe0dd881421.html
+- DG/TJ 08-7-2021 commentary §5.2: http://m.jianbiaoku.com/webarbs/book/162658/4742492.shtml
+- DG/TJ 08-7-2014 §5.2: http://m.jianbiaoku.com/webarbs/book/10837/1176634.shtml
+- DGJ 08-7-2006 tables: https://www.chinautc.com/upload/fckeditor/上海市建筑工程交通设计及停车库设置标准.pdf
+
+## 9. San Francisco (added December 2026)
+
+Rule set: `app/src/rules/sf.ts`. Demo plot: 901 Van Ness Avenue at Ellis Street (the old Packard showroom lot), about 2,790 m², 76 m deep from Van Ness. RC-4, Van Ness Special Use District, 130-V height and bulk district. Van Ness taken as 125 ft (38.1 m), Ellis Street as 21 m.
+
+### 9.1 Which law applies
+
+| Layer | Instrument | Used for |
+|---|---|---|
+| Zoning | San Francisco Planning Code: sec. 209.3 (RC districts), 124 (FAR), 134 (rear yard), 135 (open space), 151 (parking), 243 (Van Ness SUD), 253.2, 260, 270 | FAR, rear yard, open space, height, use |
+| Height map | Zoning Map HT02, as amended by the Family Zoning Plan (signed 12 Dec 2025, in effect 12 Jan 2026) | 130 ft |
+| Building code | California Building Code sec. 403 | High-rise above 75 ft |
+
+### 9.2 Numbers modelled
+
+- **FAR 7.0:1** in the 130-ft district of the Van Ness SUD, homes included (sec. 243(c)(1)); no density limit (sec. 243(c)(2)).
+- **Height 130 ft (39.6 m)**: the lot's mapped district. Over 50 ft needs conditional use on Van Ness, and the Commission may ask for up to 20 ft setback above 50 ft (sec. 243(c)(7), 253.2): information row.
+- **Rear yard** (sec. 134): 25% of lot depth, at least 15 ft, from the lowest floor with homes. In the Van Ness SUD the Zoning Administrator can modify it (sec. 243(c)(6)): the switch "Rear yard modified" removes it and adds an information row. No front or side setbacks in RC-4.
+- **High-rise**: occupied floor over 75 ft (CBC 403).
+- **Usable open space** (Table 135A, RC-4): 36 sq ft private or 48 sq ft common a home; ground open space is compared with the common figure and anything short is left as an information row, because roof decks and balconies also count.
+- **Parking**: no minimum (sec. 151 as amended in 2018).
+
+### 9.3 Calls
+
+1. Lot depth is measured from the widest road (Van Ness); the rear is the edge parallel to it. On a corner lot the Zoning Administrator may read it differently.
+2. The rear yard is applied to every floor, the strict reading; in practice homes often start above a ground floor of shops.
+3. The Family Zoning Plan's local-program heights are not read lot by lot; the panel says to check the adopted map.
+4. Bulk limits (sec. 270, V district) are an information row, not drawn.
+5. Use: homes are permitted; hotels need conditional use in RC-4; offices are left as "check the use table".
+6. The time zone is UTC−8 all year (no daylight saving), so summer shadows are an hour off.
+7. OpenStreetMap has every building around the lot, most with heights (28 in a 175 × 165 m box).
+
+### 9.4 Sources
+
+- Planning Code sec. 243: https://codelibrary.amlegal.com/codes/san_francisco/8603be9c-75e74ea5-be6f-d64d913f45ba/sf_planning/0-0-0-20577
+- Sec. 253.2 and 260: https://codelibrary.amlegal.com/codes/san_francisco/8603be9c-75e74ea5-be6f-d64d913f45ba/sf_planning/0-0-0-21453
+- Rear yard and Van Ness practice: Planning Commission case reports 2015-012729CUA (600 Van Ness), 2015-012577CUA (1200 Van Ness), 2018-013413CUA (1001 Van Ness), https://commissions.sfplanning.org/cpcpackets/
+- Family Zoning Plan: https://sfplanning.org/sf-family-zoning-plan

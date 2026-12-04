@@ -4,8 +4,10 @@ import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import type { Ring } from './geo/geom'
 import { dist } from './geo/geom'
-import { type Analysis, type BuildingType, type Concept, type Road, type SystemSpec, HIGH_RISE_M, TYPES, fmt, roadSetback } from './rules/engine'
-import type { DeedCheck } from './rules/deed'
+import { type Analysis, type BuildingType, type Concept, type Inputs, type Road, type SystemSpec, HIGH_RISE_M, TYPES, fmt, roadSetback } from './rules/engine'
+import { ACRE_M2, type DeedCheck } from './rules/deed'
+import { CITIES, type CityId } from './rules/cities'
+import { rulesFor } from './rules/cityRegistry'
 
 export interface ReportInput {
   analysis: Analysis
@@ -15,6 +17,7 @@ export interface ReportInput {
   roads: (Road | null)[]
   type: BuildingType
   system: SystemSpec
+  city?: CityId
   nearStation: boolean
   bonusPct: number
   deed: DeedCheck | null
@@ -120,14 +123,20 @@ export function buildReport(r: ReportInput): jsPDF {
 
   // Cover
   doc.setFillColor(...INK).rect(0, 0, W, 34, 'F')
-  doc.setFont('helvetica', 'bold').setFontSize(20).setTextColor(255, 255, 255).text('Plot Envelope - Bangkok', M, 16)
+  const bb = r.city === 'bbsr'
+  const C = CITIES[r.city ?? 'bkk']
+  const R = rulesFor(r.city)
+  const inp: Inputs = { city: r.city, plot: r.plot, roads: r.roads, zone: C.zone, type: r.type, nearStation: r.nearStation, bonusPct: 0, system: r.system }
+  doc.setFont('helvetica', 'bold').setFontSize(20).setTextColor(255, 255, 255).text(`Plot Envelope - ${C.name}`, M, 16)
   doc.setFont('helvetica', 'normal').setFontSize(10).setTextColor(249, 115, 22).text('Feasibility report: what the rules allow on this plot', M, 24)
   doc.setTextColor(220, 214, 205).setFontSize(8.5).text(new Date().toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' }), W - M, 24, { align: 'right' })
   y = 42
   const best = a.concepts.filter((c) => !c.infeasible && c.checks.every((k) => k.pass !== false)).sort((x, y2) => y2.gfa - x.gfa)[0]
   table(null, [
-    ['Zone', 'Y.8 (very high-density residential, brown), Bangkok Comprehensive Plan 2013 cl.15'],
-    ['Plot area (drawn)', `${fmt(r.plotArea)} m2  (${rai(r.plotArea)})`],
+    R
+      ? ['Area', `${C.zoneLabel}; ${C.rulesShort}`]
+      : ['Zone', 'Y.8 (very high-density residential, brown), Bangkok Comprehensive Plan 2013 cl.15'],
+    ['Plot area (drawn)', `${fmt(r.plotArea)} m2  (${bb ? `${(r.plotArea / ACRE_M2).toFixed(4)} acre` : r.city === 'sha' ? `${fmt(r.plotArea / 666.667, 2)} mu` : R ? `${fmt(r.plotArea * 10.7639)} sq ft` : rai(r.plotArea)})`],
     ['Building', `${TYPES[r.type].label}, ${r.system.name}`],
     ['Max floor area', `${fmt(L.gfaCap)} m2 (${L.gfaCapReason})`],
     ['Concepts', a.concepts.map((c) => `${c.name}: ${c.infeasible ? "doesn't fit" : c.checks.some((k) => k.pass === false) ? `${c.checks.filter((k) => k.pass === false).length} fail` : 'all pass'}`).join('\n')],
@@ -147,18 +156,31 @@ export function buildReport(r: ReportInput): jsPDF {
   // Plot and roads
   heading('1. Plot and road frontage')
   table(
-    ['Edge', 'Length', 'Faces a road?', 'Road width', 'Road setback', 'Road name'],
+    ['Edge', 'Length', 'Faces a road?', 'Road width', R ? 'Front setback' : 'Road setback', 'Road name'],
     r.plot.map((p, i) => {
       const road = r.roads[i]
-      return [`${i + 1}`, `${fmt(dist(p, r.plot[(i + 1) % r.plot.length]), 1)} m`, road ? 'Yes' : 'No', road ? `${fmt(road.width, 1)} m` : '-', road ? `${fmt(roadSetback(road.width), 1)} m` : '-', road?.name ?? '-']
+      const site = L.city?.site
+      const col = road ? (R && site ? `${fmt(R.setback(inp, site, i, Math.max(...a.concepts.map((c) => c.height), 0)), 1)} m` : `${fmt(roadSetback(road.width), 1)} m`) : '-'
+      return [`${i + 1}`, `${fmt(dist(p, r.plot[(i + 1) % r.plot.length]), 1)} m`, road ? 'Yes' : 'No', road ? `${fmt(road.width, 1)} m` : '-', col, road?.name ?? '-']
     }),
   )
   para(`Corners (longitude, latitude): ${r.plotLL.map(([x, yy]) => `${yy.toFixed(6)}, ${x.toFixed(6)}`).join('; ')}`, 7.5, MUTED)
-  para(`Within 500 m of a BTS/MRT platform: ${r.nearStation ? 'yes' : 'no'}. FAR bonus claimed: ${r.bonusPct}%. Structure: ${r.system.name}, ${fmt(r.system.typH, 1)} m floor to floor.`, 9)
+  if (R) para(`${C.stationLabel}: ${r.nearStation ? 'yes' : 'no'}. Structure: ${r.system.name}, ${fmt(r.system.typH, 1)} m floor to floor.`, 9)
+  else para(`Within 500 m of a BTS/MRT platform: ${r.nearStation ? 'yes' : 'no'}. FAR bonus claimed: ${r.bonusPct}%. Structure: ${r.system.name}, ${fmt(r.system.typH, 1)} m floor to floor.`, 9)
 
   // Rules
   heading('2. What the rules allow')
-  table(
+  if (R)
+    table(
+      ['Rule', 'Limit', 'Source'],
+      [
+        ['Max floor area', `${fmt(L.gfaCap)} m2 (${L.gfaCapReason})`, R.far(inp, L.city!.site, Infinity).source],
+        ...R.ruleRows(a, r.type).map((x) => [x.label, x.detail ? `${x.limit}. ${x.detail}` : x.limit, x.source]),
+        ['Ground buildable', `Low-rise: ${fmt(a.low?.groundArea ?? 0)} m2; high-rise: ${fmt(a.high?.groundArea ?? 0)} m2`, 'from the envelopes'],
+      ],
+      { columnStyles: { 0: { fontStyle: 'bold', cellWidth: 34 }, 2: { cellWidth: 40, textColor: MUTED } } },
+    )
+  else table(
     ['Rule', 'Limit', 'Source'],
     [
       ['Max floor area', `${fmt(L.gfaCap)} m2 (${L.gfaCapReason})`, '2013 plan cl.15(1)'],
@@ -213,7 +235,13 @@ export function buildReport(r: ReportInput): jsPDF {
   for (let i = 1; i <= n; i++) {
     doc.setPage(i)
     doc.setFont('helvetica', 'normal').setFontSize(7).setTextColor(...MUTED)
-    doc.text('Pre-design feasibility only, not a permit check. Rules: Bangkok Comprehensive Plan 2013, BMA Building Control Ordinance 2544, MR33, MR55.', M, H - 7)
+    doc.text(
+      R
+        ? `Pre-design feasibility only, not a permit check. Rules: ${C.rulesShort}.`
+        : 'Pre-design feasibility only, not a permit check. Rules: Bangkok Comprehensive Plan 2013, BMA Building Control Ordinance 2544, MR33, MR55.',
+      M,
+      H - 7,
+    )
     doc.text(`${i} / ${n}`, W - M, H - 7, { align: 'right' })
   }
   return doc

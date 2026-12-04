@@ -27,6 +27,9 @@ import {
   isSelfIntersecting,
 } from '../geo/geom'
 import { ZONES, type Zone, type ZoneCode } from './zones'
+import type { CityId } from './cities'
+import type { CityRules, EdgeCtx, SiteCtx } from './cityRules'
+import { rulesFor } from './cityRegistry'
 
 export type BuildingType = 'condo' | 'hotel' | 'office'
 
@@ -36,12 +39,13 @@ export interface Road {
 }
 
 export interface Inputs {
+  city?: CityId // rule set; defaults to Bangkok
   plot: Ring // CCW, metres
   roads: (Road | null)[] // one entry per edge i (plot[i] -> plot[i+1])
   zone: ZoneCode
   type: BuildingType
-  nearStation: boolean
-  bonusPct: number // FAR bonus claimed, 0..20 (cl. 51-57)
+  nearStation: boolean // the city's yes/no switch: Bangkok BTS/MRT within 500 m, Bhubaneswar TOZ/MUZ, Mumbai Island City, Shanghai approved detailed plan, SF rear yard modified
+  bonusPct: number // FAR bonus claimed, 0..20 (cl. 51-57); Bangkok only
   system?: SystemSpec // structural system / custom building; defaults to cast-in-place concrete
   design?: Design // the user's own massing, shown as a third concept
 }
@@ -258,6 +262,11 @@ export const PARKING_GROSS_M2 = 30 // per space incl. aisles and ramps (structur
 export const HIGH_RISE_M = 23
 export const EXTRA_LARGE_M2 = 10000
 
+/** The rule set of a city other than Bangkok, or null: Bangkok keeps its own code path below. */
+export const cityRules = (inp: Pick<Inputs, 'city'>): CityRules | null => rulesFor(inp.city)
+/** Height at which high-rise rules start: 23 m in Bangkok (MR33), otherwise the city's own line. */
+export const highRiseM = (inp: Pick<Inputs, 'city'>) => cityRules(inp)?.highRiseM ?? HIGH_RISE_M
+
 // ---------- Rule primitives ----------
 
 /** BKK Building Control Ordinance 2544 cl.50 / MR55 cl.41: setback from the road boundary. */
@@ -272,11 +281,28 @@ export interface SkyPlane {
   b: Pt
   width: number
   edge: number
+  /** No height plane (Bhubaneswar, San Francisco): the edge only orients the concepts. */
+  none?: boolean
+  /** Height per metre of distance: 2 in Bangkok, 3 in Mumbai (DCPR reg. 43), 1.5 in Shanghai (art. 49). */
+  ratio?: number
+  /** Set back at least this far from the road edge and the plane no longer applies (Mumbai). */
+  free?: number
 }
 
-/** MR55 cl.44-46 / BKK cl.49: max height at p = 2 x distance to the far side of the (wider) road. */
+/** MR55 cl.44-46 / BKK cl.49: max height at p = 2 x distance to the far side of the (wider) road.
+ *  Other cities use their own ratio. */
 export function planeHeight(pl: SkyPlane, p: Pt): number {
-  return 2 * (pl.width + signedDistToLine(p, pl.a, pl.b))
+  if (pl.none) return Infinity
+  const d = signedDistToLine(p, pl.a, pl.b)
+  if (pl.free !== undefined && d >= pl.free - 1e-9) return Infinity
+  return (pl.ratio ?? 2) * (pl.width + d)
+}
+
+/** Distance back from the road edge needed to reach height z under the plane. */
+export function planeOffset(pl: SkyPlane, z: number): number {
+  if (pl.none) return -Infinity
+  const d = z / (pl.ratio ?? 2) - pl.width
+  return pl.free !== undefined ? Math.min(d, pl.free) : d
 }
 
 export function chooseSkyPlane(plot: Ring, roads: (Road | null)[]): SkyPlane | null {
@@ -297,7 +323,36 @@ export function chooseSkyPlane(plot: Ring, roads: (Road | null)[]): SkyPlane | n
 
 /** Region of a footprint where the sky plane allows at least height z. */
 export function clipToPlane(mp: MultiPoly, pl: SkyPlane, z: number): MultiPoly {
-  return clipHalfPlane(mp, pl.a, pl.b, z / 2 - pl.width)
+  if (pl.none) return mp
+  return clipHalfPlane(mp, pl.a, pl.b, planeOffset(pl, z))
+}
+
+/** How each plot edge reads to the rules: on a road, at the back, or at the side, and which way it faces. */
+export function siteCtx(inp: Inputs, plane: SkyPlane | null): SiteCtx {
+  const plotArea = Math.abs(signedArea(inp.plot))
+  const road = Math.max(0, ...inp.roads.map((r) => r?.width ?? 0))
+  const n = inp.plot.length
+  const ccw = signedArea(inp.plot) > 0
+  const ref = plane ? Math.atan2(plane.b[1] - plane.a[1], plane.b[0] - plane.a[0]) : 0
+  const edges: EdgeCtx[] = inp.plot.map((a, i) => {
+    const b = inp.plot[(i + 1) % n]
+    const dx = b[0] - a[0]
+    const dy = b[1] - a[1]
+    // outward normal of a counter-clockwise ring is (dy, -dx)
+    const nx = ccw ? dy : -dy
+    const ny = ccw ? -dx : dx
+    const r = inp.roads[i] ?? null
+    let kind: EdgeCtx['kind'] = 'side'
+    if (r) kind = 'front'
+    else if (plane) {
+      const ang = Math.abs(Math.sin(Math.atan2(dy, dx) - ref))
+      if (ang < Math.SQRT1_2) kind = 'rear'
+    }
+    return { kind, road: r, facing: Math.abs(ny) >= Math.abs(nx) ? 'ns' : 'ew', len: Math.hypot(dx, dy) }
+  })
+  let depth = 0
+  if (plane) for (const p of inp.plot) depth = Math.max(depth, signedDistToLine(p, plane.a, plane.b))
+  return { plotArea, road, edges, depth }
 }
 
 // ---------- Envelopes ----------
@@ -324,10 +379,49 @@ function edgeSetbacks(inp: Inputs, side: number, roadMin: number): number[] {
   return inp.roads.map((r) => (r ? Math.max(roadSetback(r.width), roadMin) : side))
 }
 
+/** Bands of a city envelope: the union of every legal building. Setbacks are set by the height of
+ *  the whole building, so a floor at height z belongs to a building at least z tall: each band takes
+ *  the setbacks for a building as tall as the top of the band. */
+function cityBands(inp: Inputs, R: CityRules, s: SiteCtx, cls: BuildingClass): { z0: number; z1: number }[] {
+  const HR = R.highRiseM
+  const lim = R.heightLimit(inp, s)
+  const top = Math.min(400, lim)
+  const brk = [...new Set(R.breaks(inp, s))].sort((a, b) => a - b)
+  const out: { z0: number; z1: number }[] = []
+  if (cls === 'low') {
+    const hi = Math.min(HR, top)
+    let z0 = 0
+    for (const b of brk)
+      if (b > z0 + 1e-6 && b < hi - 1e-6) {
+        out.push({ z0, z1: b })
+        z0 = b
+      }
+    out.push({ z0, z1: hi })
+  } else {
+    let z0 = 0
+    for (const b of brk)
+      if (b > HR + 1e-6 && b < top - 1e-6) {
+        out.push({ z0, z1: b })
+        z0 = b
+      }
+    out.push({ z0, z1: top })
+  }
+  return out
+}
+
 export function buildEnvelope(inp: Inputs, cls: BuildingClass, plane: SkyPlane): Envelope {
   const bands: Band[] = []
   const setbacks: number[][] = []
-  if (cls === 'low') {
+  const R = cityRules(inp)
+  if (R) {
+    const site = siteCtx(inp, plane)
+    for (const b of cityBands(inp, R, site, cls)) {
+      const h = cls === 'high' ? Math.max(b.z1, R.highRiseM) - 0.01 : b.z1 - 0.01
+      const sb = inp.plot.map((_, i) => R.setback(inp, site, i, h))
+      bands.push({ z0: b.z0, z1: b.z1, region: insetByEdges(inp.plot, sb), sideSetback: Math.max(...sb) })
+      setbacks.push(sb)
+    }
+  } else if (cls === 'low') {
     // BKK cl.54: openings 2 m up to 9 m / floor 2, 3 m above. BKK cl.55: >15 m tall => 2 m clear all round.
     const s1 = edgeSetbacks(inp, 2, 2)
     const s2 = edgeSetbacks(inp, 3, 2)
@@ -402,8 +496,12 @@ export interface Check {
 }
 
 /** The rules spec for this use, with the chosen structural system's geometry swapped in. */
-export function specFor(inp: Pick<Inputs, 'type' | 'system'>): TypeSpec {
-  const base = TYPES[inp.type]
+export function specFor(inp: Pick<Inputs, 'type' | 'system' | 'city'>): TypeSpec {
+  const base0 = TYPES[inp.type]
+  const R = cityRules(inp)
+  const base: TypeSpec = R
+    ? { ...base0, parking: (g, u) => R.parking(inp as Inputs, g, u), parkingRule: R.parkingRule(inp as Inputs) }
+    : base0
   const sys = inp.system
   if (!sys) return base
   const spec: TypeSpec = {
@@ -418,7 +516,7 @@ export function specFor(inp: Pick<Inputs, 'type' | 'system'>): TypeSpec {
     towerMaxLen: sys.towerMaxLen,
     grid: sys.grid,
   }
-  if (inp.type === 'condo' && sys.unitArea >= 60) {
+  if (inp.type === 'condo' && sys.unitArea >= 60 && !R) {
     // BKK Ord. cl.84(3): one space per unit of 60 m² or more
     spec.parking = (g, u, large) => Math.max(u, large ? Math.ceil(g / 120) : 0)
     spec.parkingRule = '1 per unit (units 60 m² or more); large building ≥ 1 per 120 m²'
@@ -438,9 +536,46 @@ export interface Limits {
   zone: Zone
   plane: SkyPlane | null
   useBlocked: string | null
+  /** Cities other than Bangkok: FAR detail from the city's table, and the plot as the rules read it. */
+  city?: {
+    road: number // widest abutting road
+    base: number
+    max: number
+    bonusPct: number
+    rowLabel: string
+    site: SiteCtx
+  }
+}
+
+function cityLimits(inp: Inputs, R: CityRules): Limits {
+  const zone = ZONES[R.zone]
+  const best = chooseSkyPlane(inp.plot, inp.roads)
+  const plane: SkyPlane | null = best
+    ? R.plane
+      ? { ...(best as SkyPlane), ratio: R.plane.ratio, free: R.plane.free?.((best as SkyPlane).width) }
+      : { ...(best as SkyPlane), none: true }
+    : null
+  const site = siteCtx(inp, plane)
+  const f = R.far(inp, site, Infinity)
+  const plotArea = site.plotArea
+  let useBlocked: string | null = null
+  if (!plane) useBlocked = 'Mark at least one plot edge as facing a public road.'
+  else if (site.road < R.minRoad) useBlocked = R.minRoadText
+  return {
+    plotArea,
+    farCap: f.max,
+    gfaCap: f.max * plotArea,
+    gfaCapReason: f.reason,
+    zone,
+    plane,
+    useBlocked,
+    city: { road: site.road, base: f.base, max: f.max, bonusPct: f.bonusPct, rowLabel: f.rowLabel, site },
+  }
 }
 
 export function limits(inp: Inputs): Limits {
+  const R = cityRules(inp)
+  if (R) return cityLimits(inp, R)
   const zone = ZONES[inp.zone]
   const plotArea = Math.abs(signedArea(inp.plot))
   const bonus = Math.max(0, Math.min(20, inp.bonusPct))
@@ -481,7 +616,13 @@ export function limits(inp: Inputs): Limits {
   return { plotArea, farCap, gfaCap, gfaCapReason, zone, plane, useBlocked }
 }
 
-function openSpaceRequired(inp: Inputs, L: Limits, gfa: number, maxPlate: number, xl: boolean): { req: number; why: string } {
+function openSpaceRequired(inp: Inputs, L: Limits, gfa: number, maxPlate: number, xl: boolean, height = 0): { req: number; why: string } {
+  const R = cityRules(inp)
+  if (R && L.city) {
+    // the city's ground coverage cap, if any, for a building of this height
+    const cov = R.coverage(inp, L.city.site, height)
+    return cov === null ? { req: 0, why: 'no ground coverage limit' } : { req: (1 - cov / 100) * L.plotArea, why: `ground coverage ≤ ${cov}% of plot` }
+  }
   const spec = specFor(inp)
   const cands: [number, string][] = [
     [(L.zone.osrPct / 100) * gfa, `OSR ${L.zone.osrPct}% of floor area`],
@@ -508,10 +649,15 @@ function bisect(lo: number, hi: number, ok: (t: number) => boolean, iters = 28):
 export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
   const spec = specFor(inp)
   const plane = L.plane!
-  const n = Math.max(1, Math.floor((HIGH_RISE_M - 0.05 - spec.lowGroundH) / spec.lowTypH) + 1)
-  const s = edgeSetbacks(inp, 3, 2) // 3 m sides on every floor (conservative, see DECISIONS)
-  const base = insetByEdges(inp.plot, s)
+  const R = cityRules(inp)
+  const site = L.city?.site
+  const topH = Math.min(highRiseM(inp), R && site ? R.heightLimit(inp, site) : Infinity)
+  const n = Math.max(1, Math.floor((topH - 0.05 - spec.lowGroundH) / spec.lowTypH) + 1)
   const tops = Array.from({ length: n }, (_, k) => spec.lowGroundH + k * spec.lowTypH)
+  // Bangkok: 3 m sides on every floor (conservative, see DECISIONS). Other cities: the city's
+  // setbacks for a building of the full low-rise height, edge by edge.
+  const s = R && site ? inp.plot.map((_, i) => R.setback(inp, site, i, tops[n - 1])) : edgeSetbacks(inp, 3, 2)
+  const base = insetByEdges(inp.plot, s)
 
   // Two ways to shrink the footprint to the floor-area cap: a uniform inset (keeps the
   // building centred, best on small plots) or a band along the road (keeps the building
@@ -534,11 +680,12 @@ export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
     const maxPlate = Math.max(0, ...areas)
     return { areas, gfa, cover, maxPlate }
   }
-  const capGfa = Math.min(L.gfaCap, EXTRA_LARGE_M2 - 1)
+  // a city's FAR can depend on the building's height class (Shanghai): read it at low-rise height
+  const capGfa = R && site ? R.far(inp, site, tops[n - 1]).max * L.plotArea : Math.min(L.gfaCap, EXTRA_LARGE_M2 - 1)
   const feasible = (mode: 'inset' | 'band', t: number, floors: number) => {
     const e = evalPlates(build(mode, t, floors))
     if (e.gfa <= 0) return true
-    const os = openSpaceRequired(inp, L, e.gfa, e.maxPlate, false)
+    const os = openSpaceRequired(inp, L, e.gfa, e.maxPlate, false, tops[floors - 1])
     return e.gfa <= capGfa && L.plotArea - e.cover >= os.req
   }
   const make = (mode: 'inset' | 'band'): Concept => {
@@ -571,8 +718,9 @@ export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
     const c = assemble(inp, L, {
       id: 'low',
       name: `${floorsArr.length}-storey low-rise`,
-      tagline:
-        mode === 'inset'
+      tagline: R
+        ? `${R.lowTagline} ${mode === 'inset' ? 'Footprint follows the plot.' : 'Kept along the road for fire-truck access.'}`
+        : mode === 'inset'
           ? 'Stays under 23 m and 10,000 m², so MR33 high-rise rules do not apply. Footprint follows the plot.'
           : 'Stays under 23 m and 10,000 m², so MR33 high-rise rules do not apply. Kept along the road for fire-truck access.',
       cls: 'low',
@@ -589,11 +737,17 @@ export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
   return fails(b) < fails(a) || (fails(b) === fails(a) && b.gfa > a.gfa) ? b : a
 }
 
-/** Concept B: tower on a parking podium, tower slab placed far from the road to climb the sky plane. */
-export function towerConcept(inp: Inputs, L: Limits): Concept {
+/** Concept B: tower on a parking podium, tower slab placed far from the road to climb the sky plane.
+ *  In other cities the setbacks are those for a building of height `opt.hMax`, and the tower is
+ *  capped at that height; cityTowerConcept tries several caps and keeps the best. */
+export function towerConcept(inp: Inputs, L: Limits, opt: { hMax: number } = { hMax: Infinity }): Concept {
   const spec = specFor(inp)
   const plane = L.plane!
-  const s = edgeSetbacks(inp, 6, 6)
+  const R = cityRules(inp)
+  const site = L.city?.site
+  const bb = !!(R && site)
+  const hCap = R && site ? Math.min(opt.hMax, R.heightLimit(inp, site)) : opt.hMax
+  const s = R && site ? inp.plot.map((_, i) => R.setback(inp, site, i, hCap)) : edgeSetbacks(inp, 6, 6)
   const base6 = insetByEdges(inp.plot, s)
   const theta = Math.atan2(plane.b[1] - plane.a[1], plane.b[0] - plane.a[0])
   // rotated frame: x along road, y = distance from road line (inward)
@@ -638,14 +792,19 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
     return out
   }
 
-  type Cand = { y0: number; x0: number; x1: number; depth: number }
+  // A slab is a rectangle in the road frame: x0..x1 along the road, y0..y1 away from it.
+  type Cand = { y0: number; y1: number; x0: number; x1: number }
   const cands: Cand[] = []
   const D = spec.towerDepth
   const grid = spec.grid ?? 0
   // On a structural grid, plate length is a whole number of bays.
   const snap = (len: number) => (grid > 0 ? Math.floor(len / grid + 1e-6) * grid : len)
+  // keep the slab within the city's ground-coverage cap for this height
+  const covH = Number.isFinite(hCap) ? hCap : 1000
+  const covPct = R && site ? R.coverage(inp, site, covH) : null
   for (let depth = D; depth >= Math.max(12, D * 0.6); depth -= 2) {
     if (ymax - ymin < depth) continue
+    const covLen = covPct === null ? Infinity : ((covPct / 100) * L.plotArea * 0.95) / depth
     for (let y0 = ymax - depth; y0 >= ymin - 1e-6; y0 -= 1) {
       let iv: [number, number][] | null = null
       for (let k = 0; k <= 6; k++) {
@@ -657,23 +816,71 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
       if (!iv || !iv.length) continue
       for (const [x0, x1] of iv) {
         if (x1 - x0 < 12) continue
-        const len = snap(Math.min(spec.towerMaxLen, x1 - x0))
+        const len = snap(Math.min(spec.towerMaxLen, x1 - x0, covLen))
         if (len < 12) continue
         const cx = (x0 + x1) / 2
-        cands.push({ y0, x0: cx - len / 2, x1: cx + len / 2, depth })
+        cands.push({ y0, y1: y0 + depth, x0: cx - len / 2, x1: cx + len / 2 })
       }
     }
     if (cands.length) break
   }
+  // Narrow, deep plots (common in Mumbai): also try a slab running away from the road.
+  const yIntervals = (x: number): [number, number][] => {
+    const ys: number[] = []
+    for (const p of baseR)
+      for (const r of p)
+        for (let i = 0; i < r.length; i++) {
+          const [x1, y1] = r[i]
+          const [x2, y2] = r[(i + 1) % r.length]
+          if (x1 > x !== x2 > x) ys.push(y1 + ((x - x1) * (y2 - y1)) / (x2 - x1))
+        }
+    ys.sort((a, b) => a - b)
+    const out: [number, number][] = []
+    for (let i = 0; i + 1 < ys.length; i += 2) out.push([ys[i], ys[i + 1]])
+    return out
+  }
+  if (bb) {
+    let xmin = Infinity
+    let xmax = -Infinity
+    for (const p of baseR)
+      for (const r of p)
+        for (const [x] of r) {
+          xmin = Math.min(xmin, x)
+          xmax = Math.max(xmax, x)
+        }
+    const perp: Cand[] = []
+    for (let depth = D; depth >= Math.max(12, D * 0.6) && !perp.length; depth -= 2) {
+      if (xmax - xmin < depth) continue
+      const covLen = covPct === null ? Infinity : ((covPct / 100) * L.plotArea * 0.95) / depth
+      for (let x0 = xmin; x0 + depth <= xmax + 1e-6; x0 += 1) {
+        let iv: [number, number][] | null = null
+        for (let k = 0; k <= 6; k++) {
+          const xx = x0 + (depth * k) / 6 + (k === 0 ? 0.01 : k === 6 ? -0.01 : 0)
+          const cur = yIntervals(xx)
+          iv = iv === null ? cur : intersectIv(iv, cur)
+          if (!iv.length) break
+        }
+        if (!iv || !iv.length) continue
+        for (const [y0, y1] of iv) {
+          const len = snap(Math.min(spec.towerMaxLen, y1 - y0, covLen))
+          if (len < 12) continue
+          // as far back from the road as it goes, to climb any height plane
+          perp.push({ x0, x1: x0 + depth, y0: y1 - len, y1 })
+        }
+      }
+    }
+    cands.push(...perp)
+  }
 
   const rectPlate = (c: Cand, z: number): MultiPoly => {
-    const yLow = Math.max(c.y0, z / 2 - plane.width)
-    if (c.y0 + c.depth - yLow < c.depth * 0.6) return []
+    if (z > hCap + 1e-6) return []
+    const yLow = Math.max(c.y0, planeOffset(plane, z))
+    if (c.y1 - yLow < Math.min(c.y1 - c.y0, c.x1 - c.x0) * 0.6 || c.y1 - yLow < 12) return []
     const ring: Ring = [
       [c.x0, yLow],
       [c.x1, yLow],
-      [c.x1, c.y0 + c.depth],
-      [c.x0, c.y0 + c.depth],
+      [c.x1, c.y1],
+      [c.x0, c.y1],
     ].map((q) => fromR(q as Pt))
     return [[ring]]
   }
@@ -725,7 +932,7 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
       const gfa = podGfa + towerG
       const cover = mpArea(union(...pp, towerFp))
       const maxPlate = Math.max(0, ...pp.map(mpArea), ...towerFull.map((f) => f.area))
-      const os = openSpaceRequired(inp, L, gfa, maxPlate, true)
+      const os = openSpaceRequired(inp, L, gfa, maxPlate, true, covH)
       return L.plotArea - cover >= os.req && podGfa <= L.gfaCap
     })
     const pp = t === null ? [] : podiumPlates(t)
@@ -758,6 +965,13 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
     podiumFloors = next
   }
 
+  if (best && bb) {
+    // Coverage caps the podium, so parking can run short: drop top floors until it is met.
+    const t = best
+    const trial = () =>
+      assemble(inp, L, { id: 'x', name: '', tagline: '', cls: 'high', blocks: [{ name: 'Podium', floors: t.podium }, { name: 'Tower', floors: t.tower }], surfaceParking: false, skipChecks: true })
+    for (let c = trial(); c.parkingProvided < c.parkingRequired && t.tower.length > 1; c = trial()) t.tower = t.tower.slice(0, -1)
+  }
   const blocks: Block[] = []
   if (best) {
     if (best.podium.length) blocks.push({ name: 'Podium', floors: best.podium })
@@ -766,13 +980,31 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
   const c = assemble(inp, L, {
     id: 'tower',
     name: best ? `${best.podium.length + best.tower.length}-storey tower on podium` : 'Tower on podium',
-    tagline: 'High-rise (MR33): 6 m clear all round, slab set back from the road so it can climb the 2:1 height plane.',
+    tagline:
+      R && site
+        ? R.towerTagline(inp, site, hCap)
+        : 'High-rise (MR33): 6 m clear all round, slab set back from the road so it can climb the 2:1 height plane.',
     cls: 'high',
     blocks,
     surfaceParking: false,
   })
-  if (!best || !best.tower.length) c.infeasible = 'No tower slab (≥12 m deep) fits inside the 6 m high-rise setbacks.'
+  if (!best || !best.tower.length) c.infeasible = `No tower slab (≥12 m deep) fits inside the ${fmt(Math.max(...s), 1)} m high-rise setbacks.`
   return c
+}
+
+/** Tower in a city other than Bangkok: try each height cap the city offers (setbacks grow with
+ *  height) and keep the one that passes and holds the most floor area. */
+export function cityTowerConcept(inp: Inputs, L: Limits, R: CityRules): Concept {
+  const site = L.city!.site
+  const score = (c: Concept) => (c.infeasible ? 99 : c.checks.filter((k) => k.pass === false).length)
+  let best: Concept | null = null
+  const rows = R.towerRows(inp, site)
+  for (const hMax of rows) {
+    const c = towerConcept(inp, L, { hMax })
+    if (c.height < R.highRiseM && !c.infeasible) continue // not a high-rise: the low-rise concept covers it
+    if (!best || score(c) < score(best) || (score(c) === score(best) && c.gfa > best.gfa + 1)) best = c
+  }
+  return best ?? towerConcept(inp, L, { hMax: rows[Math.min(1, rows.length - 1)] ?? Infinity })
 }
 
 interface AssembleArgs {
@@ -829,7 +1061,123 @@ function assemble(inp: Inputs, L: Limits, a: AssembleArgs): Concept {
 
 // ---------- Independent verification ----------
 
+/** Smallest distance from any floor plate to each plot edge, against the required setback. */
+function worstSetback(inp: Inputs, floors: Floor[], reqFor: (edge: number, zTop: number) => number) {
+  let worst = { margin: Infinity, req: 0, act: 0, edge: -1, z: 0 }
+  for (const f of floors) {
+    for (let i = 0; i < inp.plot.length; i++) {
+      const req = reqFor(i, f.z1)
+      const a = inp.plot[i]
+      const b = inp.plot[(i + 1) % inp.plot.length]
+      let act = Infinity
+      for (const p of f.plate)
+        for (const r of p)
+          for (let k = 0; k < r.length; k++) {
+            act = Math.min(act, distToSegment(r[k], a, b), distToSegment(a, r[k], r[(k + 1) % r.length]), distToSegment(b, r[k], r[(k + 1) % r.length]))
+          }
+      if (act - req < worst.margin) worst = { margin: act - req, req, act, edge: i, z: f.z1 }
+    }
+  }
+  return worst
+}
+
+/** Checklist for a city other than Bangkok: the checks every city shares, measured on the final
+ *  geometry, then the city's own extra rows. */
+function verifyCity(inp: Inputs, L: Limits, c: Concept, R: CityRules): Check[] {
+  const floors = c.blocks.flatMap((b) => b.floors)
+  const checks: Check[] = []
+  if (!floors.length || !L.city) return checks
+  const site = L.city.site
+  const high = c.height >= R.highRiseM
+  const f = R.far(inp, site, c.height)
+  const far = c.gfa / L.plotArea
+  const overBase = c.gfa - f.base * L.plotArea
+
+  checks.push({
+    id: 'far',
+    label: 'Floor area ratio',
+    required: `≤ ${fmt(f.max, 2)} (${f.rowLabel}${f.base < f.max ? `; base ${fmt(f.base, 2)}` : ''}${f.bonusPct ? `, +${f.bonusPct}%` : ''})`,
+    actual: `${fmt(far, 2)} (${fmt(c.gfa)} m²)${overBase > 0.5 && f.base < f.max ? `; ${fmt(overBase)} m² above base` : ''}`,
+    pass: c.gfa <= f.max * L.plotArea + 0.5,
+    source: f.source,
+  })
+
+  if (R.coverageSource) {
+    const cov = R.coverage(inp, site, c.height)
+    const covPct = (c.footprint / L.plotArea) * 100
+    checks.push({
+      id: 'coverage',
+      label: 'Ground coverage',
+      required: cov !== null ? `≤ ${cov}% of plot (${fmt((cov / 100) * L.plotArea)} m²)` : 'No cap for this building',
+      actual: `${fmt(covPct, 1)}% (${fmt(c.footprint)} m²)`,
+      pass: cov === null ? true : c.footprint <= (cov / 100) * L.plotArea + 0.5,
+      source: R.coverageSource,
+    })
+  }
+
+  const worst = worstSetback(inp, floors, (i) => R.setback(inp, site, i, c.height))
+  checks.push({
+    id: 'setbacks',
+    label: 'Setbacks',
+    required: R.setbackText(inp, site, c.height),
+    actual: worst.edge < 0 ? '-' : `Tightest: ${fmt(worst.act, 2)} m vs ${fmt(worst.req, 2)} m (edge ${worst.edge + 1})`,
+    pass: worst.margin >= -0.05,
+    source: R.setbackSource,
+  })
+
+  if (R.plane && L.plane && !L.plane.none) {
+    const pl = L.plane
+    let over = -Infinity
+    for (const fl of floors)
+      for (const p of fl.plate)
+        for (const r of p)
+          for (const v of r) over = Math.max(over, fl.z1 - planeHeight(pl, v))
+    checks.push({
+      id: 'height-plane',
+      label: 'Height vs road width',
+      required: R.plane.label.replace('{w}', fmt(pl.width, 1)),
+      actual: over > 0.01 ? `Exceeds by ${fmt(over, 2)} m` : `Max ${fmt(c.height, 1)} m, within the plane`,
+      pass: over <= 0.01,
+      source: R.plane.source,
+    })
+  }
+
+  const lim = R.heightLimit(inp, site)
+  if (Number.isFinite(lim)) {
+    checks.push({
+      id: 'height',
+      label: 'Height limit',
+      required: `≤ ${fmt(lim, 1)} m${R.heightText ? ` (${R.heightText})` : ''}`,
+      actual: `${fmt(c.height, 1)} m`,
+      pass: c.height <= lim + 0.01,
+      source: R.heightSource ?? '',
+    })
+  }
+
+  checks.push({
+    id: 'class',
+    label: 'Building class',
+    required: c.cls === 'low' ? `Under ${fmt(R.highRiseM, 0)} m (stay out of high-rise rules)` : `High-rise rules apply (${R.highRiseText})`,
+    actual: `${fmt(c.height, 1)} m → ${high ? 'high-rise' : 'not high-rise'}`,
+    pass: c.cls === 'low' ? !high : true,
+    source: R.classSource,
+  })
+
+  checks.push({
+    id: 'parking',
+    label: 'Parking',
+    required: `${c.parkingRequired} cars: ${R.parkingRule(inp)}`,
+    actual: `${c.parkingProvided} cars`,
+    pass: c.parkingProvided >= c.parkingRequired,
+    source: R.parkingSource,
+  })
+  checks.push(...R.extraChecks(inp, L, c, site))
+  return checks
+}
+
 export function verify(inp: Inputs, L: Limits, c: Concept): Check[] {
+  const R = cityRules(inp)
+  if (R) return verifyCity(inp, L, c, R)
   const spec = specFor(inp)
   const zone = L.zone
   const plane = L.plane!
@@ -1082,7 +1430,11 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
 
   // Storey heights: low-rise heights if the whole building then stays under 23 m.
   const totalN = towerN + podN
-  const lowFits = totalN > 0 && spec.lowGroundH + (totalN - 1) * spec.lowTypH < HIGH_RISE_M
+  const R = cityRules(inp)
+  const site = L.city?.site
+  const bb = !!(R && site)
+  const HR = highRiseM(inp)
+  const lowFits = totalN > 0 && spec.lowGroundH + (totalN - 1) * spec.lowTypH < HR
   const gH = lowFits ? spec.lowGroundH : spec.groundH
   const tH = lowFits ? spec.lowTypH : spec.typH
   const podH = lowFits ? spec.lowTypH : 3.0
@@ -1122,6 +1474,9 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
     return plate
   }
 
+  // Other cities: one set of setbacks for the whole building, by its full height
+  const bbRegion = R && site ? insetByEdges(inp.plot, inp.plot.map((_, i) => R.setback(inp, site, i, height))) : []
+  const hLim = R && site ? R.heightLimit(inp, site) : Infinity
   const build = (cls: BuildingClass): Floor[] => {
     const e = cls === 'low' ? env.low : env.high
     const out: Floor[] = []
@@ -1129,9 +1484,11 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
       const z0 = k === 0 ? 0 : tops[k - 1]
       const z1 = tops[k]
       let plate: MultiPoly
-      if (k < podN && d.podiumFill) plate = (cls === 'low' ? env.low : env.high).bands[0].region
+      if (k < podN && d.podiumFill) plate = bb ? clipToPlane(bbRegion, plane, z1) : (cls === 'low' ? env.low : env.high).bands[0].region
       else plate = towerPlate(Math.max(0, k - podN))
-      if (d.trim) {
+      if (d.trim && bb) {
+        plate = z1 > hLim + 1e-6 ? [] : clipToPlane(intersection(plate, bbRegion), plane, z1)
+      } else if (d.trim) {
         const band = e.bands.find((b) => z1 <= b.z1 + 1e-6) ?? e.bands[e.bands.length - 1]
         plate = clipToPlane(intersection(plate, band.region), plane, z1)
       }
@@ -1145,9 +1502,9 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
     if (out.length === 1) out[0].use = useFor(inp.type)
     return out
   }
-  let cls: BuildingClass = height >= HIGH_RISE_M ? 'high' : 'low'
+  let cls: BuildingClass = height >= HR ? 'high' : 'low'
   let floors = build(cls)
-  if (cls === 'low' && floors.reduce((s, f) => s + f.area, 0) >= EXTRA_LARGE_M2) {
+  if (!bb && cls === 'low' && floors.reduce((s, f) => s + f.area, 0) >= EXTRA_LARGE_M2) {
     cls = 'high'
     floors = build(cls)
   }
@@ -1180,8 +1537,26 @@ export function analyse(inp: Inputs): Analysis {
   if (err || !L.plane) return { limits: L, low: null, high: null, concepts: [], error: err ?? L.useBlocked }
   const low = buildEnvelope(inp, 'low', L.plane)
   const high = buildEnvelope(inp, 'high', L.plane)
-  const concepts = [lowRiseConcept(inp, L), towerConcept(inp, L)]
+  const R = cityRules(inp)
+  const concepts = [lowRiseConcept(inp, L), R ? cityTowerConcept(inp, L, R) : towerConcept(inp, L)]
   if (inp.design) concepts.push(designConcept(inp, L, inp.design, { low, high }))
+  if (R && L.city) {
+    // With no mapped height limit the envelope has no top: draw it to just above the tallest
+    // concept (at least 48 m so the lower steps show) and drop the bands above that.
+    const lim = R.heightLimit(inp, L.city.site)
+    const top = Number.isFinite(lim) ? lim : Math.ceil(Math.max(48, ...concepts.map((c) => c.height + 6)))
+    high.bands = high.bands.filter((b, k) => k === 0 || b.z0 < top - 1e-6)
+    high.setbacks = high.setbacks.slice(0, high.bands.length)
+    const last = high.bands[high.bands.length - 1]
+    last.z1 = Math.max(last.z0 + 3, Math.min(last.z1, top))
+    const peak = (e: Envelope) => {
+      let m = 0
+      for (const b of e.bands) for (const p of b.region) for (const r of p) for (const v of r) m = Math.max(m, Math.min(b.z1, planeHeight(e.plane, v)))
+      return m
+    }
+    high.maxHeight = peak(high)
+    low.maxHeight = peak(low)
+  }
   return { limits: L, low, high, concepts, error: null }
 }
 

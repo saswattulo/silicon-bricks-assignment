@@ -5,7 +5,7 @@ import type { LocalFrame } from '../geo/frame'
 import { inwardNormal, type Pt, type Ring } from '../geo/geom'
 import type { Road } from '../rules/engine'
 
-// Typical Bangkok right-of-way by OSM class: a starting guess the user must confirm.
+// Typical right-of-way by OSM class (Bangkok and Bhubaneswar alike): a starting guess the user must confirm.
 const CLASS_WIDTH: Record<string, number> = {
   motorway: 40,
   trunk: 40,

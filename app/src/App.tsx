@@ -1,7 +1,7 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import type * as maplibregl from 'maplibre-gl'
 import MapView, { type Basemap, type EnvelopeMode, type Mode, type View } from './map/MapView'
-import { bangkokDate, shadowVector, sunPosition } from './geo/sun'
+import { localDate, shadowVector, sunPosition } from './geo/sun'
 import { clampCustom, presetsFor, type CustomBuilding } from './rules/systems'
 
 const CUSTOM_KEY = 'plot-envelope.custom-buildings.v1'
@@ -20,16 +20,18 @@ import { detectRoads } from './map/roads'
 import Panel from './ui/Panel'
 import { readSharedFromHash, shareUrl, type Shared } from './share'
 import { checkDeed, EMPTY_DEED, type Deed } from './rules/deed'
+import { CITIES, cityForLngLat, type CityId } from './rules/cities'
 import './App.css'
 
-// Demo plot: east side of Thong Lo (Sukhumvit Soi 55), zone ย.8-23. Footprint of low shophouses today.
-const DEMO_PLOT: [number, number][] = [
-  [100.580276, 13.72645],
-  [100.58085, 13.72645],
-  [100.58085, 13.7269],
-  [100.580556, 13.7269],
-]
-const DEMO_ROADS: (Road | null)[] = [null, null, null, { width: 25, name: 'Thong Lo (Sukhumvit 55)' }]
+const CITY_KEY = 'plot-envelope.city.v1'
+function savedCity(): CityId {
+  try {
+    const v = localStorage.getItem(CITY_KEY) as CityId | null
+    return v && v in CITIES ? v : 'bkk'
+  } catch {
+    return 'bkk'
+  }
+}
 
 function centroidLL(r: [number, number][]): [number, number] {
   return [r.reduce((s, p) => s + p[0], 0) / r.length, r.reduce((s, p) => s + p[1], 0) / r.length]
@@ -46,15 +48,17 @@ const SHARED = readSharedFromHash()
 
 export default function App() {
   const sh = SHARED
-  const [plot, setPlot] = useState<[number, number][]>(sh?.plot ?? DEMO_PLOT)
-  const [roads, setRoads] = useState<(Road | null)[]>(sh?.roads ?? DEMO_ROADS)
+  const [city, setCityRaw] = useState<CityId>(() => sh?.city ?? savedCity())
+  const C = CITIES[city]
+  const [plot, setPlot] = useState<[number, number][]>(sh?.plot ?? C.demoPlot)
+  const [roads, setRoads] = useState<(Road | null)[]>(sh?.roads ?? C.demoRoads)
   const [type, setTypeRaw] = useState<BuildingType>(sh?.type ?? 'condo')
   const [systemId, setSystemId] = useState(sh?.systemId ?? 'rc')
   const [customs, setCustomsRaw] = useState<CustomBuilding[]>(() => {
     const own = loadCustoms()
     return sh?.custom && !own.some((c) => c.id === sh.custom!.id) ? [...own, clampCustom(sh.custom)] : own
   })
-  const [deed, setDeed] = useState<Deed>(sh?.deed ? { ...EMPTY_DEED, ...sh.deed } : EMPTY_DEED)
+  const [deed, setDeed] = useState<Deed>(sh?.deed ? { ...EMPTY_DEED, ...sh.deed } : { ...EMPTY_DEED, unit: CITIES[city].deedUnit })
   const [busy, setBusy] = useState('')
   const [theme, setThemeRaw] = useState<'light' | 'dark'>(() => {
     try {
@@ -100,7 +104,7 @@ export default function App() {
     () => customs.find((c) => c.id === systemId && c.use === type) ?? presetsFor(type).find((s) => s.id === systemId) ?? presetsFor(type)[0],
     [customs, systemId, type],
   )
-  const [nearStation, setNearStation] = useState(sh?.nearStation ?? true)
+  const [nearStation, setNearStation] = useState(sh?.nearStation ?? CITIES[city].stationDefault)
   const [bonusPct, setBonusPct] = useState(sh?.bonusPct ?? 0)
   const [mode, setMode] = useState<Mode>('view')
   const [conceptId, setConceptId] = useState(sh?.conceptId ?? 'tower')
@@ -117,8 +121,8 @@ export default function App() {
 
   const frame = useMemo(() => new LocalFrame(centroidLL(plot)), [plot])
   const inputs = useMemo(
-    () => ({ plot: ensureCCW(frame.ringToLocal(plot)), roads, zone: 'ย.8' as const, type, nearStation, bonusPct, system, design }),
-    [frame, plot, roads, type, nearStation, bonusPct, system, design],
+    () => ({ city, plot: ensureCCW(frame.ringToLocal(plot)), roads, zone: CITIES[city].zone, type, nearStation, bonusPct: city === 'bkk' ? bonusPct : 0, system, design }),
+    [city, frame, plot, roads, type, nearStation, bonusPct, system, design],
   )
   const bundle = useMemo(() => ({ inputs, frame }), [inputs, frame])
   const deferred = useDeferredValue(bundle)
@@ -135,6 +139,16 @@ export default function App() {
 
   const onPlotChange = useCallback((ll: [number, number][], fromDraw: boolean) => {
     const ring = toCCW(ll)
+    if (fromDraw) {
+      // a plot drawn in the other city switches the rule set with it
+      const id = cityForLngLat(centroidLL(ring)[0])
+      setCityRaw(id)
+      try {
+        localStorage.setItem(CITY_KEY, id)
+      } catch {
+        /* ignore */
+      }
+    }
     setPlot((prev) => {
       if (!fromDraw && prev.length === ring.length) return ring
       return ring
@@ -164,16 +178,36 @@ export default function App() {
     setRoads(detectRoads(map, f, f.ringToLocal(plot)))
   }, [plot])
 
-  const resetDemo = useCallback(() => {
-    setPlot(DEMO_PLOT)
-    setRoads(DEMO_ROADS)
-    setNearStation(true)
+  const loadDemo = useCallback((id: CityId, fly: 'fly' | 'jump' = 'fly') => {
+    const c = CITIES[id]
+    setPlot(c.demoPlot)
+    setRoads(c.demoRoads)
+    setNearStation(c.stationDefault)
     setMode('view')
-    mapRef.current?.flyTo({ center: [100.5806, 13.72668], zoom: 17, pitch: 58, bearing: -28 })
+    const cam = { center: c.center, zoom: window.innerWidth < 860 ? 16.2 : 17, pitch: 58, bearing: -28 }
+    if (fly === 'fly') mapRef.current?.flyTo(cam)
+    else mapRef.current?.jumpTo(cam)
   }, [])
+  const resetDemo = useCallback(() => loadDemo(city), [city, loadDemo])
+  // Switching city moves the map to that city's demo plot and swaps in its rules.
+  const setCity = useCallback(
+    (id: CityId) => {
+      if (id === city) return
+      setCityRaw(id)
+      try {
+        localStorage.setItem(CITY_KEY, id)
+      } catch {
+        /* ignore */
+      }
+      setDeed((d) => ({ ...d, unit: d.unit === 'sqm' && CITIES[id].deedUnit !== 'sqm' ? 'sqm' : CITIES[id].deedUnit }))
+      loadDemo(id, 'jump')
+    },
+    [city, loadDemo],
+  )
 
   const shared = (): Shared => ({
     v: 1,
+    city,
     plot,
     roads,
     type,
@@ -245,6 +279,7 @@ export default function App() {
         roads,
         type,
         system,
+        city,
         nearStation,
         bonusPct,
         deed: checkDeed(deed, Math.abs(signedArea(inputs.plot))),
@@ -262,7 +297,7 @@ export default function App() {
   }
 
   const sunLL = centroidLL(plot)
-  const sun = useMemo(() => sunPosition(bangkokDate(2026, month, 21, hour), sunLL[1], sunLL[0]), [month, hour, sunLL[0], sunLL[1]]) // eslint-disable-line react-hooks/exhaustive-deps
+  const sun = useMemo(() => sunPosition(localDate(2026, month, 21, hour, C.tzHours), sunLL[1], sunLL[0]), [month, hour, sunLL[0], sunLL[1], C.tzHours]) // eslint-disable-line react-hooks/exhaustive-deps
   const sv = shadowVector(sun)
   const compass = (a: number) => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((a * 180) / Math.PI) / 45) % 8]
 
@@ -273,6 +308,8 @@ export default function App() {
   return (
     <div className="app">
       <Panel
+        city={city}
+        setCity={setCity}
         analysis={analysis}
         plotArea={Math.abs(signedArea(inputs.plot))}
         plot={inputs.plot}
@@ -325,6 +362,7 @@ export default function App() {
           onMapReady={(m) => {
             mapRef.current = m
             if (sh) m.jumpTo({ center: centroidLL(sh.plot) })
+            else if (city !== 'bkk') m.jumpTo({ center: C.center })
           }}
         />
         <button className="overlay top-left themebtn" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')} title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'} aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}>
@@ -363,8 +401,8 @@ export default function App() {
           <details className="legend" open={window.innerWidth > 1100}>
             <summary>Legend</summary>
             <div className="legitems">
-            <span><i style={{ background: '#0e9f6e' }} />Low-rise envelope (&lt;23 m)</span>
-            <span><i style={{ background: '#2563eb' }} />High-rise envelope (2:1 road plane)</span>
+            <span><i style={{ background: '#0e9f6e' }} />{C.legend.low}</span>
+            <span><i style={{ background: '#2563eb' }} />{C.legend.high}</span>
             <span><i style={{ background: '#f4efe6', border: '1px solid #8a7f72' }} />Homes / rooms / offices</span>
             <span><i style={{ background: '#9aa3ad' }} />Parking</span>
             <span><i style={{ background: '#d9c49a' }} />Lobby</span>
