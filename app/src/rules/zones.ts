@@ -2,7 +2,7 @@
 // Bangkok Comprehensive Plan B.E. 2556 (2013), clauses 8-22.
 // Read clause by clause from the regulation text; see docs/DECISIONS.md §2.
 
-export type ZoneCode = 'ย.8'
+export type ZoneCode = 'ย.8' | 'BDA'
 
 export interface UseLimit {
   /** Floor-area / room band upper bound (inclusive). Infinity = open ended. */
@@ -52,6 +52,23 @@ export const ZONES: Record<ZoneCode, Zone> = {
     condo: {
       note: 'Clause 15 places no size or road-width condition on residential condominiums (อาคารอยู่อาศัยรวม) in ย.8.',
     },
+  },
+  // Bhubaneswar Development Authority area. Under the ODA Rules 2020 FAR follows the road width
+  // (rule 35, Table 7), not the land-use zone, so the numbers here are placeholders: the engine
+  // reads src/rules/bbsr.ts instead. Half of the open space must be pervious (rule 30(4)).
+  BDA: {
+    code: 'BDA',
+    nameTh: '',
+    nameEn: 'BDA development area (Odisha Development Authorities Rules 2020)',
+    colour: '#b45309',
+    clause: 0,
+    far: 2,
+    osrPct: 0,
+    plantedShareOfOpen: 0.5,
+    publicOpenSpaceBonus: false,
+    hotel: { freeRooms: Infinity, minRoad: 12 },
+    office: [{ upTo: Infinity, minRoad: 12 }],
+    condo: { note: 'Apartments are a principal use in residential and mixed use zones.' },
   },
 }
 

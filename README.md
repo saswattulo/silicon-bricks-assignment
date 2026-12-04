@@ -1,6 +1,6 @@
-# Bangkok plot massing tool
+# Plot massing tool: Bangkok and Bhubaneswar
 
-A browser tool that shows what can legally be built on a plot in Bangkok's ย.8 zone. You draw any plot on a real 3D map, mark which edges face a road and pick a building type. The tool then works out the rules (FAR, open space ratio, setbacks, height limits), draws the allowed envelope in 3D among the real surrounding buildings, and checks concept designs against every rule, live as you change anything.
+A browser tool that shows what can legally be built on a plot in Bangkok's ย.8 zone or in Bhubaneswar (Bhubaneswar Development Authority area, Odisha Development Authorities Rules 2020). A switch at the top of the panel picks the city. You draw any plot on a real 3D map, mark which edges face a road and pick a building type. The tool then works out the rules (FAR, open space ratio, setbacks, height limits), draws the allowed envelope in 3D among the real surrounding buildings, and checks concept designs against every rule, live as you change anything.
 
 - **Live (Vercel, with AI photo reading):** https://silicon-bricks-assignment-app.vercel.app/
 - **Mirror (GitHub Pages, no photo reading):** https://saswattulo.github.io/silicon-bricks-assignment/
@@ -69,7 +69,7 @@ Demo numbers (Thong Lo plot, 2,346 m², 25 m road, condo): max floor area 14,075
 | Rules | Own TypeScript rules engine (`app/src/rules/engine.ts`) |
 | AI photo reading | Vercel serverless function calling **Google Gemini** (`gemini-3.8-flash`, fallback `gemini-3.5-flash-lite`) or **OpenRouter** (`anthropic/claude-sonnet-5.5`), with a zod schema for structured output |
 | PDF | jsPDF and jspdf-autotable, generated in the browser |
-| Tests | Vitest (50 tests across the rules engine, deed check, structural systems, sun position, share links, photo reading and the in-browser picture reader) |
+| Tests | Vitest (67 tests across the rules engine, the Bhubaneswar rule tables, deed check, structural systems, sun position, share links, photo reading and the in-browser picture reader) |
 | Hosting | Vercel (main deploy, with the API function); GitHub Pages via GitHub Actions (static mirror) |
 
 ## 5. Architecture
@@ -80,6 +80,9 @@ app/
   src/
     rules/engine.ts         Rules, envelopes, concept generation, independent checks
     rules/zones.ts          FAR / OSR per zone (2013 Bangkok Comprehensive Plan)
+    rules/bbsr.ts           Bhubaneswar tables: ODA Rules 2020 FAR, setbacks, coverage, access, parking
+    rules/bbsrSummary.ts    Bhubaneswar "what the rules allow" rows for the panel and PDF
+    rules/cities.ts         City list: demo plot, map start, time zone, wording
     rules/systems.ts        Structural system presets and custom buildings
     rules/deed.ts           Title deed area conversion and comparison
     geo/                    Local metre frame, polygon geometry, sun position (NOAA)
@@ -188,7 +191,7 @@ The full list with legal sources is in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## 9. Known limitations
 
-- One zone (ย.8) is modelled fully. Other zones appear only as a FAR/OSR comparison.
+- Two rule sets: Bangkok's ย.8 zone, and the Bhubaneswar Development Authority area under the ODA Rules 2020 (see [`docs/DECISIONS.md`](docs/DECISIONS.md) §6 for what is and is not modelled there). Other Bangkok zones appear only as a FAR/OSR comparison.
 - The zone is not looked up; the user confirms it on the BMA map.
 - Road widths are user-confirmed estimates, and there is no road-widening line.
 - Height is measured to the roof slab; parapets and lift overruns are ignored, as the law allows.

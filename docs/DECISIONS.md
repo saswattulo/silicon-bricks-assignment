@@ -1,4 +1,4 @@
-# Decisions log: Bangkok plot massing tool
+# Decisions log: plot massing tool (Bangkok and Bhubaneswar)
 
 Living record of what the rules are, where each number comes from, and every call made where the law or data was unclear. Newest decisions at the bottom of each section.
 
@@ -98,3 +98,51 @@ Note an easy trap: **Bangkok OSR is open space as a percentage of total floor ar
 - BKK Building Control Ordinance 2544: https://www.bsa.or.th/ (mirror) and https://download.asa.or.th/03media/04law/cba/bb/bb44-03.pdf
 - L/6 and L/8 explainer: https://realplusgroup.com/ (Real Plus, "ระยะร่นอาคารที่สร้างใน กทม L/6 และ L/8")
 - Pilot block ย.8-23 Thong Lo: Pruksa land listing PDF (static.pruksa.com)
+
+## 6. Bhubaneswar (added December 2026)
+
+The tool now has a city switch. Bangkok works exactly as before; Bhubaneswar runs on its own rule set in `app/src/rules/bbsr.ts`, wired into the same engine (`app/src/rules/engine.ts`, look for `isBbsr`).
+
+### 6.1 Which law applies
+
+| Layer | Instrument | Status (checked 2026-12-04) | Used for |
+|---|---|---|---|
+| Planning and building | Odisha Development Authorities (Planning and Building Standards) Rules, 2020 ("ODA Rules"), under the ODA Act 1982 | In force in every development authority area, including the Bhubaneswar Development Authority (BDA). They replaced the BDA (P&BS) Regulations 2018. | FAR, setbacks, coverage, access, parking, plantation |
+| Amendments | ODA (P&BS) Amendment Rules 2023 (Gazette No. 2886, 26 Dec 2023); Amendment Rules 2025 (No. 468, 21 Feb 2025); Second Amendment Rules 2025 (No. 1603, 10 Jun 2025); Third Amendment Rules 2025 (No. 4917) and Amendment Rules 2026 (No. 2862, 30 Jun 2026) | All notified. The 2023, Third 2025 and 2026 amendments change documents, layouts and the land-use zoning tables (rules 27, 27A, Table 3B), not the numbers below. | Commercial base FAR 5 and +40% TOZ/MUZ (Feb 2025); no coverage cap for commercial, parking table (Jun 2025) |
+| Environment | MoEFCC EIA Notification 2006, Schedule item 8 | In force | Environmental clearance from 20,000 m² built-up |
+| Fire | Odisha Fire Prevention and Fire Safety Rules 2017 | In force | High-rise (15 m or more) needs a fire NOC (information row only) |
+| Airport | AAI colour-coded zoning map (CCZM) / NOCAS | In force | Height clearance near Biju Patnaik airport (information row only; not looked up) |
+
+### 6.2 Numbers modelled
+
+- **High-rise** means 15 m or more (rule 2(1)(lxxiii)). The low-rise concept stays under 15 m; the tower is 15 m or more.
+- **FAR follows the road, not the zone** (rule 35, Table 7). Read against the widest abutting road: under 6 m 1.5; 6 to under 9 m 2.0; 9 to 12 m up to 3.0; 12 to 18 m up to 4.0; 18 to 30 m up to 5.0; 30 to 60 m up to 6.0; 60 m and above up to 7.0. Base FAR is 2.0 (1.5 and 2.0 for the narrowest roads); the rest up to the maximum is bought as purchasable FAR or TDR (rule 35(3)). Commercial buildings (which include hotels, rule 2(1)(xxvii)) on roads of 18 m or more have a base FAR of 5 (rule 35(8), Feb 2025).
+- **TOZ / MUZ bonus** (rule 35(5)): +25% on the maximum FAR, +40% for commercial buildings (Feb 2025 proviso), only for plots over 2,000 m² on roads of 18 m or more. The "In a Transit Oriented Zone or Mixed Use Zone" switch on the Building step turns it on; the other conditions are checked automatically.
+- **Setbacks and coverage by height** (rule 33, Table 6), the same on every side, road side included: up to 12 m 2 m; over 12 and under 15 m 3 m; 15 to 18 m 4.5 m and coverage 50%; over 18 to 40 m 6 m and 40%; over 40 m 9 m and 40%. Since June 2025, commercial buildings (offices, hotels) have no coverage cap (rule 33(5)(i)).
+- **Access** (rule 31): every plot needs a 6 m road; hotels, office complexes and high-rise buildings need 12 m. A plot on a road under 6 m is reported as unbuildable.
+- **Parking** (rule 37, Table 9 as substituted in June 2025): parking area of 30% of the built-up area counted in FAR for apartments, hotels and offices. The engine converts it to cars at 30 m² each (aisles included) so it compares with the same supply count as Bangkok, and the checklist shows both cars and m².
+- **Open space and trees** (rule 30): half of the open space pervious; one tree per 80 m² of plot.
+- **Environmental clearance**: 20,000 m² to under 150,000 m² built-up is item 8(a); 150,000 m² or more is item 8(b).
+
+### 6.3 Calls where the law or data is unclear
+
+1. **Envelope as a union.** Table 6 sets one setback for the whole building from its total height, so a single building is a straight prism. The drawn high-rise envelope is the union of every legal building: 4.5 m in to 18 m, 6 m in to 40 m, 9 m in above. The checklist always tests the design against the one setback for its own height. The top of the envelope is drawn 6 m above the tallest concept (at least 48 m), because the ODA Rules set no height limit.
+2. **Tower setback row.** The tower concept is generated three times (4.5 m up to 18 m, 6 m up to 40 m, 9 m above) and the best passing one is shown.
+3. **FAR counts every floor.** Rule 35(7) leaves basements and stilt parking out of FAR. The concepts put parking in podium floors above ground, which do count, so the FAR shown is on the safe side.
+4. **Maximum FAR assumes buying.** The floor-area cap is the maximum permissible FAR; the checklist says how much floor area is above the free base FAR and has to be bought as purchasable FAR or TDR.
+5. **Not modelled:** low-risk buildings (plots up to 500 m², up to 10 m, no basement, in an approved layout: Table 5 setbacks and no FAR limit), the 2025 exemption of one road-side setback for commercial plots up to 4,000 m², the FAR incentive of +1.0 in approved layouts (rule 35(2A)), heritage and airport zones, and land-use permission from the BDA Comprehensive Development Plan. The panel links to BDA to check land use.
+6. **Demo plot.** 50 m × 50 m (2,505 m²) on the east side of Nandankanan Road, about 500 m south of NALCO Chhak, placed from the OpenStreetMap centre line (way 300173739). The road is taken as 30 m wide (FAR row 30 to 60 m); confirm the right of way on the CDP before relying on it. Buildings already on the plot are hidden on the map, as in Bangkok.
+7. **Surrounding buildings** come from the same OpenFreeMap / OpenStreetMap 3D layer as Bangkok. Many Bhubaneswar buildings in OSM have no height tag, so the map shows them at the default height.
+8. **Deed check** uses the Record of Rights area in acres (1 acre = 100 decimals = 4,046.86 m²), or m².
+9. **Sun study** uses India time (UTC+5:30).
+
+### 6.4 Sources
+
+- ODA (P&BS) Rules 2020, full text: https://urban.odisha.gov.in/sites/default/files/2021-05/ODA%20(PLANNING%20&%20BUILDING%20STANDARDS)%20RULES%202020_0.pdf (mirror on BDA: https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20200902_184256.pdf)
+- Amendment Rules 2023: https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20240821_184917.pdf
+- Amendment Rules 2025 (Feb): https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20250306_122804.pdf
+- Second Amendment Rules 2025 (Jun): https://cms.bhubaneswarone.in/uploadDocuments/Notice/Notice20250616_145355.pdf
+- Third Amendment Rules 2025 (draft text): https://urban.odisha.gov.in/sites/default/files/2025-10/4363-H%26UD%20Dept..pdf
+- Amendment Rules 2026: https://urban.odisha.gov.in/sites/default/files/2026-07/2862-H%26UD%20DEPTT..pdf
+- BDA list of rules in force: https://www.bda.gov.in/notifications/act-rules
+- Low-risk building definition: ODA (Common Application Form) Rules 2016, https://sujog.odisha.gov.in/Deshboard/images/ODA%20CAF%20Rules,%202016.pdf

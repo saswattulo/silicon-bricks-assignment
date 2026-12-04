@@ -27,6 +27,18 @@ import {
   isSelfIntersecting,
 } from '../geo/geom'
 import { ZONES, type Zone, type ZoneCode } from './zones'
+import type { CityId } from './cities'
+import {
+  BBSR_HIGH_RISE_M,
+  PARKING_PCT,
+  bbsrCoverage,
+  bbsrFar,
+  bbsrSetback,
+  ecCategory,
+  heightRow,
+  minRoadFor,
+  treesRequired,
+} from './bbsr'
 
 export type BuildingType = 'condo' | 'hotel' | 'office'
 
@@ -36,12 +48,13 @@ export interface Road {
 }
 
 export interface Inputs {
+  city?: CityId // rule set; defaults to Bangkok
   plot: Ring // CCW, metres
   roads: (Road | null)[] // one entry per edge i (plot[i] -> plot[i+1])
   zone: ZoneCode
   type: BuildingType
-  nearStation: boolean
-  bonusPct: number // FAR bonus claimed, 0..20 (cl. 51-57)
+  nearStation: boolean // Bangkok: BTS/MRT within 500 m. Bhubaneswar: plot in a Transit Oriented or Mixed Use Zone
+  bonusPct: number // FAR bonus claimed, 0..20 (cl. 51-57); Bangkok only
   system?: SystemSpec // structural system / custom building; defaults to cast-in-place concrete
   design?: Design // the user's own massing, shown as a third concept
 }
@@ -258,6 +271,10 @@ export const PARKING_GROSS_M2 = 30 // per space incl. aisles and ramps (structur
 export const HIGH_RISE_M = 23
 export const EXTRA_LARGE_M2 = 10000
 
+export const isBbsr = (inp: Pick<Inputs, 'city'>) => inp.city === 'bbsr'
+/** Height at which high-rise rules start: 23 m in Bangkok (MR33), 15 m in Bhubaneswar (ODA rule 2). */
+export const highRiseM = (inp: Pick<Inputs, 'city'>) => (isBbsr(inp) ? BBSR_HIGH_RISE_M : HIGH_RISE_M)
+
 // ---------- Rule primitives ----------
 
 /** BKK Building Control Ordinance 2544 cl.50 / MR55 cl.41: setback from the road boundary. */
@@ -272,10 +289,13 @@ export interface SkyPlane {
   b: Pt
   width: number
   edge: number
+  /** No height plane (Bhubaneswar): the edge only orients the concepts. */
+  none?: boolean
 }
 
 /** MR55 cl.44-46 / BKK cl.49: max height at p = 2 x distance to the far side of the (wider) road. */
 export function planeHeight(pl: SkyPlane, p: Pt): number {
+  if (pl.none) return Infinity
   return 2 * (pl.width + signedDistToLine(p, pl.a, pl.b))
 }
 
@@ -297,6 +317,7 @@ export function chooseSkyPlane(plot: Ring, roads: (Road | null)[]): SkyPlane | n
 
 /** Region of a footprint where the sky plane allows at least height z. */
 export function clipToPlane(mp: MultiPoly, pl: SkyPlane, z: number): MultiPoly {
+  if (pl.none) return mp
   return clipHalfPlane(mp, pl.a, pl.b, z / 2 - pl.width)
 }
 
@@ -324,10 +345,30 @@ function edgeSetbacks(inp: Inputs, side: number, roadMin: number): number[] {
   return inp.roads.map((r) => (r ? Math.max(roadSetback(r.width), roadMin) : side))
 }
 
+/** Bhubaneswar envelope: the union of every legal building. Table 6 setbacks apply to the whole
+ *  building by its height, so a taller building keeps the wider setback on every floor. */
+const BBSR_BANDS: Record<BuildingClass, { z0: number; z1: number; s: number }[]> = {
+  low: [
+    { z0: 0, z1: 12, s: 2 },
+    { z0: 12, z1: BBSR_HIGH_RISE_M, s: 3 },
+  ],
+  high: [
+    { z0: 0, z1: 18, s: 4.5 },
+    { z0: 18, z1: 40, s: 6 },
+    { z0: 40, z1: 400, s: 9 },
+  ],
+}
+
 export function buildEnvelope(inp: Inputs, cls: BuildingClass, plane: SkyPlane): Envelope {
   const bands: Band[] = []
   const setbacks: number[][] = []
-  if (cls === 'low') {
+  if (isBbsr(inp)) {
+    for (const b of BBSR_BANDS[cls]) {
+      const sb = inp.roads.map(() => b.s)
+      bands.push({ z0: b.z0, z1: b.z1, region: insetByEdges(inp.plot, sb), sideSetback: b.s })
+      setbacks.push(sb)
+    }
+  } else if (cls === 'low') {
     // BKK cl.54: openings 2 m up to 9 m / floor 2, 3 m above. BKK cl.55: >15 m tall => 2 m clear all round.
     const s1 = edgeSetbacks(inp, 2, 2)
     const s2 = edgeSetbacks(inp, 3, 2)
@@ -402,8 +443,18 @@ export interface Check {
 }
 
 /** The rules spec for this use, with the chosen structural system's geometry swapped in. */
-export function specFor(inp: Pick<Inputs, 'type' | 'system'>): TypeSpec {
-  const base = TYPES[inp.type]
+export function specFor(inp: Pick<Inputs, 'type' | 'system' | 'city'>): TypeSpec {
+  const base0 = TYPES[inp.type]
+  // ODA rule 37, Table 9: parking AREA of 30% of the built-up area counted in FAR. Expressed here in
+  // spaces of PARKING_GROSS_M2 so it compares with the same supply count as Bangkok.
+  const pct = PARKING_PCT[inp.type]
+  const base: TypeSpec = isBbsr(inp)
+    ? {
+        ...base0,
+        parking: (g) => Math.ceil(((pct / 100) * g) / PARKING_GROSS_M2),
+        parkingRule: `parking area ${pct}% of the floor area counted in FAR (${PARKING_GROSS_M2} m² a car incl. aisles)`,
+      }
+    : base0
   const sys = inp.system
   if (!sys) return base
   const spec: TypeSpec = {
@@ -418,7 +469,7 @@ export function specFor(inp: Pick<Inputs, 'type' | 'system'>): TypeSpec {
     towerMaxLen: sys.towerMaxLen,
     grid: sys.grid,
   }
-  if (inp.type === 'condo' && sys.unitArea >= 60) {
+  if (inp.type === 'condo' && sys.unitArea >= 60 && !isBbsr(inp)) {
     // BKK Ord. cl.84(3): one space per unit of 60 m² or more
     spec.parking = (g, u, large) => Math.max(u, large ? Math.ceil(g / 120) : 0)
     spec.parkingRule = '1 per unit (units 60 m² or more); large building ≥ 1 per 120 m²'
@@ -438,9 +489,46 @@ export interface Limits {
   zone: Zone
   plane: SkyPlane | null
   useBlocked: string | null
+  /** Bhubaneswar only: FAR detail from ODA rule 35, Table 7. */
+  bbsr?: {
+    road: number // widest abutting road, the one Table 7 is read against
+    base: number
+    max: number
+    bonusPct: number
+    rowLabel: string
+    minRoad: { width: number; why: string }
+  }
+}
+
+function bbsrLimits(inp: Inputs): Limits {
+  const zone = ZONES['BDA']
+  const plotArea = Math.abs(signedArea(inp.plot))
+  const road = Math.max(0, ...inp.roads.map((r) => r?.width ?? 0))
+  const f = bbsrFar(road, inp.type, plotArea, inp.nearStation)
+  const best = chooseSkyPlane(inp.plot, inp.roads)
+  const plane: SkyPlane | null = best ? { ...(best as SkyPlane), none: true } : null
+  const gfaCap = f.max * plotArea
+  const gfaCapReason =
+    `FAR ${fmt(f.max, 2)} × plot (rule 35, Table 7: ${f.row.label} road` +
+    (f.bonusPct ? `, +${f.bonusPct}% in a TOZ/MUZ` : '') +
+    `; base FAR ${fmt(f.base, 2)}, the rest bought as purchasable FAR or TDR)`
+  let useBlocked: string | null = null
+  if (!plane) useBlocked = 'Mark at least one plot edge as facing a public road.'
+  else if (road < 6) useBlocked = 'ODA rule 31(2): a plot needs access from a road at least 6 m wide before anything can be built.'
+  return {
+    plotArea,
+    farCap: f.max,
+    gfaCap,
+    gfaCapReason,
+    zone,
+    plane,
+    useBlocked,
+    bbsr: { road, base: f.base, max: f.max, bonusPct: f.bonusPct, rowLabel: f.row.label, minRoad: minRoadFor(inp.type, true) },
+  }
 }
 
 export function limits(inp: Inputs): Limits {
+  if (isBbsr(inp)) return bbsrLimits(inp)
   const zone = ZONES[inp.zone]
   const plotArea = Math.abs(signedArea(inp.plot))
   const bonus = Math.max(0, Math.min(20, inp.bonusPct))
@@ -481,7 +569,12 @@ export function limits(inp: Inputs): Limits {
   return { plotArea, farCap, gfaCap, gfaCapReason, zone, plane, useBlocked }
 }
 
-function openSpaceRequired(inp: Inputs, L: Limits, gfa: number, maxPlate: number, xl: boolean): { req: number; why: string } {
+function openSpaceRequired(inp: Inputs, L: Limits, gfa: number, maxPlate: number, xl: boolean, height = 0): { req: number; why: string } {
+  if (isBbsr(inp)) {
+    // ODA rule 33, Table 6: ground coverage cap from 15 m up (none for commercial since 2025)
+    const cov = bbsrCoverage(height, inp.type)
+    return cov === null ? { req: 0, why: 'no ground coverage limit' } : { req: (1 - cov / 100) * L.plotArea, why: `ground coverage ≤ ${cov}% of plot` }
+  }
   const spec = specFor(inp)
   const cands: [number, string][] = [
     [(L.zone.osrPct / 100) * gfa, `OSR ${L.zone.osrPct}% of floor area`],
@@ -508,10 +601,13 @@ function bisect(lo: number, hi: number, ok: (t: number) => boolean, iters = 28):
 export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
   const spec = specFor(inp)
   const plane = L.plane!
-  const n = Math.max(1, Math.floor((HIGH_RISE_M - 0.05 - spec.lowGroundH) / spec.lowTypH) + 1)
-  const s = edgeSetbacks(inp, 3, 2) // 3 m sides on every floor (conservative, see DECISIONS)
-  const base = insetByEdges(inp.plot, s)
+  const bb = isBbsr(inp)
+  const n = Math.max(1, Math.floor((highRiseM(inp) - 0.05 - spec.lowGroundH) / spec.lowTypH) + 1)
   const tops = Array.from({ length: n }, (_, k) => spec.lowGroundH + k * spec.lowTypH)
+  // Bangkok: 3 m sides on every floor (conservative, see DECISIONS). Bhubaneswar: Table 6 setback
+  // for the full low-rise height, on every side including the road.
+  const s = bb ? inp.roads.map(() => bbsrSetback(tops[n - 1])) : edgeSetbacks(inp, 3, 2)
+  const base = insetByEdges(inp.plot, s)
 
   // Two ways to shrink the footprint to the floor-area cap: a uniform inset (keeps the
   // building centred, best on small plots) or a band along the road (keeps the building
@@ -534,7 +630,7 @@ export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
     const maxPlate = Math.max(0, ...areas)
     return { areas, gfa, cover, maxPlate }
   }
-  const capGfa = Math.min(L.gfaCap, EXTRA_LARGE_M2 - 1)
+  const capGfa = bb ? L.gfaCap : Math.min(L.gfaCap, EXTRA_LARGE_M2 - 1)
   const feasible = (mode: 'inset' | 'band', t: number, floors: number) => {
     const e = evalPlates(build(mode, t, floors))
     if (e.gfa <= 0) return true
@@ -571,8 +667,9 @@ export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
     const c = assemble(inp, L, {
       id: 'low',
       name: `${floorsArr.length}-storey low-rise`,
-      tagline:
-        mode === 'inset'
+      tagline: bb
+        ? `Stays under 15 m, so ODA high-rise rules (wider setbacks, coverage cap, 12 m road, fire NOC) do not apply. ${mode === 'inset' ? 'Footprint follows the plot.' : 'Kept along the road for fire-truck access.'}`
+        : mode === 'inset'
           ? 'Stays under 23 m and 10,000 m², so MR33 high-rise rules do not apply. Footprint follows the plot.'
           : 'Stays under 23 m and 10,000 m², so MR33 high-rise rules do not apply. Kept along the road for fire-truck access.',
       cls: 'low',
@@ -589,11 +686,14 @@ export function lowRiseConcept(inp: Inputs, L: Limits): Concept {
   return fails(b) < fails(a) || (fails(b) === fails(a) && b.gfa > a.gfa) ? b : a
 }
 
-/** Concept B: tower on a parking podium, tower slab placed far from the road to climb the sky plane. */
-export function towerConcept(inp: Inputs, L: Limits): Concept {
+/** Concept B: tower on a parking podium, tower slab placed far from the road to climb the sky plane.
+ *  Bhubaneswar has no height plane; there the setback on every side and the height cap come from
+ *  one row of ODA Table 6 (`opt`), and bbsrTowerConcept picks the best row. */
+export function towerConcept(inp: Inputs, L: Limits, opt: { side: number; hMax: number } = { side: 6, hMax: Infinity }): Concept {
   const spec = specFor(inp)
   const plane = L.plane!
-  const s = edgeSetbacks(inp, 6, 6)
+  const bb = isBbsr(inp)
+  const s = bb ? inp.roads.map(() => opt.side) : edgeSetbacks(inp, 6, 6)
   const base6 = insetByEdges(inp.plot, s)
   const theta = Math.atan2(plane.b[1] - plane.a[1], plane.b[0] - plane.a[0])
   // rotated frame: x along road, y = distance from road line (inward)
@@ -667,7 +767,8 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
   }
 
   const rectPlate = (c: Cand, z: number): MultiPoly => {
-    const yLow = Math.max(c.y0, z / 2 - plane.width)
+    if (z > opt.hMax + 1e-6) return []
+    const yLow = plane.none ? c.y0 : Math.max(c.y0, z / 2 - plane.width)
     if (c.y0 + c.depth - yLow < c.depth * 0.6) return []
     const ring: Ring = [
       [c.x0, yLow],
@@ -725,7 +826,7 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
       const gfa = podGfa + towerG
       const cover = mpArea(union(...pp, towerFp))
       const maxPlate = Math.max(0, ...pp.map(mpArea), ...towerFull.map((f) => f.area))
-      const os = openSpaceRequired(inp, L, gfa, maxPlate, true)
+      const os = openSpaceRequired(inp, L, gfa, maxPlate, true, Number.isFinite(opt.hMax) ? opt.hMax : 41)
       return L.plotArea - cover >= os.req && podGfa <= L.gfaCap
     })
     const pp = t === null ? [] : podiumPlates(t)
@@ -766,13 +867,32 @@ export function towerConcept(inp: Inputs, L: Limits): Concept {
   const c = assemble(inp, L, {
     id: 'tower',
     name: best ? `${best.podium.length + best.tower.length}-storey tower on podium` : 'Tower on podium',
-    tagline: 'High-rise (MR33): 6 m clear all round, slab set back from the road so it can climb the 2:1 height plane.',
+    tagline: bb
+      ? `High-rise (15 m or more): ${fmt(opt.side, 1)} m clear on every side${Number.isFinite(opt.hMax) ? ` for a height up to ${opt.hMax} m` : ' for any height over 40 m'}, ground coverage within the ODA Table 6 cap.`
+      : 'High-rise (MR33): 6 m clear all round, slab set back from the road so it can climb the 2:1 height plane.',
     cls: 'high',
     blocks,
     surfaceParking: false,
   })
-  if (!best || !best.tower.length) c.infeasible = 'No tower slab (≥12 m deep) fits inside the 6 m high-rise setbacks.'
+  if (!best || !best.tower.length) c.infeasible = `No tower slab (≥12 m deep) fits inside the ${fmt(opt.side, 1)} m high-rise setbacks.`
   return c
+}
+
+/** Bhubaneswar tower: try each high-rise row of ODA Table 6 and keep the one that passes and holds the most floor area. */
+export function bbsrTowerConcept(inp: Inputs, L: Limits): Concept {
+  const rows = [
+    { side: 4.5, hMax: 18 },
+    { side: 6, hMax: 40 },
+    { side: 9, hMax: Infinity },
+  ]
+  const score = (c: Concept) => (c.infeasible ? 99 : c.checks.filter((k) => k.pass === false).length)
+  let best: Concept | null = null
+  for (const r of rows) {
+    const c = towerConcept(inp, L, r)
+    if (c.height < BBSR_HIGH_RISE_M && !c.infeasible) continue // not a high-rise: the low-rise concept covers it
+    if (!best || score(c) < score(best) || (score(c) === score(best) && c.gfa > best.gfa + 1)) best = c
+  }
+  return best ?? towerConcept(inp, L, rows[1])
 }
 
 interface AssembleArgs {
@@ -829,7 +949,141 @@ function assemble(inp: Inputs, L: Limits, a: AssembleArgs): Concept {
 
 // ---------- Independent verification ----------
 
+/** Smallest distance from any floor plate to each plot edge, against the required setback. */
+function worstSetback(inp: Inputs, floors: Floor[], reqFor: (edge: number, zTop: number) => number) {
+  let worst = { margin: Infinity, req: 0, act: 0, edge: -1, z: 0 }
+  for (const f of floors) {
+    for (let i = 0; i < inp.plot.length; i++) {
+      const req = reqFor(i, f.z1)
+      const a = inp.plot[i]
+      const b = inp.plot[(i + 1) % inp.plot.length]
+      let act = Infinity
+      for (const p of f.plate)
+        for (const r of p)
+          for (let k = 0; k < r.length; k++) {
+            act = Math.min(act, distToSegment(r[k], a, b), distToSegment(a, r[k], r[(k + 1) % r.length]), distToSegment(b, r[k], r[(k + 1) % r.length]))
+          }
+      if (act - req < worst.margin) worst = { margin: act - req, req, act, edge: i, z: f.z1 }
+    }
+  }
+  return worst
+}
+
+/** Bhubaneswar checklist, ODA (Planning and Building Standards) Rules 2020 as amended to 2025. */
+function verifyBbsr(inp: Inputs, L: Limits, c: Concept): Check[] {
+  const floors = c.blocks.flatMap((b) => b.floors)
+  const checks: Check[] = []
+  if (!floors.length || !L.bbsr) return checks
+  const B = L.bbsr
+  const high = c.height >= BBSR_HIGH_RISE_M
+  const far = c.gfa / L.plotArea
+  const overBase = c.gfa - B.base * L.plotArea
+
+  checks.push({
+    id: 'far',
+    label: 'Floor area ratio',
+    required: `≤ ${fmt(B.max, 2)} on a ${fmt(B.road, 1)} m road (base ${fmt(B.base, 2)}${B.bonusPct ? `, +${B.bonusPct}% TOZ/MUZ` : ''})`,
+    actual: `${fmt(far, 2)} (${fmt(c.gfa)} m²)${overBase > 0.5 ? `; ${fmt(overBase)} m² above base, to be bought as purchasable FAR or TDR` : ''}`,
+    pass: c.gfa <= B.max * L.plotArea + 0.5,
+    source: `ODA Rules 2020 r.35, Table 7${B.bonusPct ? ', r.35(5)' : ''}${inp.type !== 'condo' && B.road >= 18 ? ', r.35(8) (2025)' : ''}`,
+  })
+
+  const cov = bbsrCoverage(c.height, inp.type)
+  const covPct = (c.footprint / L.plotArea) * 100
+  checks.push({
+    id: 'coverage',
+    label: 'Ground coverage',
+    required:
+      cov !== null
+        ? `≤ ${cov}% of plot (${fmt((cov / 100) * L.plotArea)} m²) for ${heightRow(c.height).label}`
+        : high
+          ? 'No limit for commercial buildings (2025 amendment)'
+          : 'No limit below 15 m; setbacks govern',
+    actual: `${fmt(covPct, 1)}% (${fmt(c.footprint)} m²)`,
+    pass: cov === null ? true : c.footprint <= (cov / 100) * L.plotArea + 0.5,
+    source: cov === null && high ? 'ODA r.33(5)(i), Second Amendment 2025' : 'ODA r.33, Table 6',
+  })
+
+  const req = bbsrSetback(c.height)
+  const worst = worstSetback(inp, floors, () => req)
+  checks.push({
+    id: 'setbacks',
+    label: 'Setbacks on all sides',
+    required: `${fmt(req, 1)} m on every side, road side included (building ${heightRow(c.height).label})`,
+    actual: worst.edge < 0 ? '-' : `Tightest: ${fmt(worst.act, 2)} m (edge ${worst.edge + 1})`,
+    pass: worst.margin >= -0.05,
+    source: 'ODA r.33, Table 6',
+  })
+
+  checks.push({
+    id: 'planted',
+    label: 'Pervious open space and trees',
+    required: `≥ 50% of open space pervious (${fmt(c.openSpace * 0.5)} m²); ${treesRequired(L.plotArea)} trees (1 per 80 m² of plot)`,
+    actual: `${fmt(c.openSpace)} m² open around the building`,
+    pass: c.openSpace > 0,
+    source: 'ODA r.30',
+  })
+
+  checks.push({
+    id: 'class',
+    label: 'Building class',
+    required: c.cls === 'low' ? 'Under 15 m (stay out of high-rise rules)' : 'High-rise rules apply (15 m or more)',
+    actual: `${fmt(c.height, 1)} m → ${high ? 'high-rise' : 'not high-rise'}`,
+    pass: c.cls === 'low' ? !high : true,
+    source: 'ODA r.2(1)(lxxiii)',
+  })
+
+  const mr = minRoadFor(inp.type, high)
+  checks.push({
+    id: 'access',
+    label: 'Road access',
+    required: `Road ≥ ${mr.width} m: ${mr.why.replace(/ \(rule.*\)$/, '')}`,
+    actual: `${fmt(B.road, 1)} m road`,
+    pass: B.road >= mr.width,
+    source: 'ODA r.31',
+  })
+
+  checks.push({
+    id: 'parking',
+    label: 'Parking',
+    required: `${fmt(PARKING_PCT[inp.type])}% of FAR area as parking ≈ ${c.parkingRequired} cars (${fmt(c.parkingRequired * PARKING_GROSS_M2)} m²)`,
+    actual: `${c.parkingProvided} cars (${fmt(c.parkingProvided * PARKING_GROSS_M2)} m²)`,
+    pass: c.parkingProvided >= c.parkingRequired,
+    source: 'ODA r.37, Table 9 (2025)',
+  })
+
+  if (high) {
+    checks.push({
+      id: 'fire',
+      label: 'Fire safety',
+      required: 'Fire NOC; setback kept unbuilt and hard enough for a 45 t fire engine (7.5 m wide where the setback allows)',
+      actual: `${fmt(req, 1)} m clear on every side`,
+      pass: null,
+      source: 'ODA r.33 Table 6 note; Odisha Fire Prevention and Fire Safety Rules 2017',
+    })
+  }
+  checks.push({
+    id: 'airport',
+    label: 'Airport height clearance',
+    required: 'Height within the AAI colour-coded zoning map for Biju Patnaik airport, or an AAI NOC',
+    actual: `${fmt(c.height, 1)} m: check on AAI NOCAS`,
+    pass: null,
+    source: 'ODA r.5(3); AAI CCZM',
+  })
+  const ec = ecCategory(c.gfa)
+  checks.push({
+    id: 'eia',
+    label: 'Environmental clearance',
+    required: 'Needed at ≥ 20,000 m² built-up area',
+    actual: ec ? `Needed: ${ec}` : 'Not needed',
+    pass: null,
+    source: 'MoEFCC EIA Notification 2006, Schedule item 8',
+  })
+  return checks
+}
+
 export function verify(inp: Inputs, L: Limits, c: Concept): Check[] {
+  if (isBbsr(inp)) return verifyBbsr(inp, L, c)
   const spec = specFor(inp)
   const zone = L.zone
   const plane = L.plane!
@@ -1082,7 +1336,9 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
 
   // Storey heights: low-rise heights if the whole building then stays under 23 m.
   const totalN = towerN + podN
-  const lowFits = totalN > 0 && spec.lowGroundH + (totalN - 1) * spec.lowTypH < HIGH_RISE_M
+  const bb = isBbsr(inp)
+  const HR = highRiseM(inp)
+  const lowFits = totalN > 0 && spec.lowGroundH + (totalN - 1) * spec.lowTypH < HR
   const gH = lowFits ? spec.lowGroundH : spec.groundH
   const tH = lowFits ? spec.lowTypH : spec.typH
   const podH = lowFits ? spec.lowTypH : 3.0
@@ -1122,6 +1378,7 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
     return plate
   }
 
+  const bbRegion = bb ? insetByEdges(inp.plot, inp.roads.map(() => bbsrSetback(height))) : []
   const build = (cls: BuildingClass): Floor[] => {
     const e = cls === 'low' ? env.low : env.high
     const out: Floor[] = []
@@ -1129,9 +1386,12 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
       const z0 = k === 0 ? 0 : tops[k - 1]
       const z1 = tops[k]
       let plate: MultiPoly
-      if (k < podN && d.podiumFill) plate = (cls === 'low' ? env.low : env.high).bands[0].region
+      if (k < podN && d.podiumFill) plate = bb ? bbRegion : (cls === 'low' ? env.low : env.high).bands[0].region
       else plate = towerPlate(Math.max(0, k - podN))
-      if (d.trim) {
+      if (d.trim && bb) {
+        // ODA Table 6: one setback for the whole building, by its full height
+        plate = intersection(plate, bbRegion)
+      } else if (d.trim) {
         const band = e.bands.find((b) => z1 <= b.z1 + 1e-6) ?? e.bands[e.bands.length - 1]
         plate = clipToPlane(intersection(plate, band.region), plane, z1)
       }
@@ -1145,9 +1405,9 @@ export function designConcept(inp: Inputs, L: Limits, d: Design, env: { low: Env
     if (out.length === 1) out[0].use = useFor(inp.type)
     return out
   }
-  let cls: BuildingClass = height >= HIGH_RISE_M ? 'high' : 'low'
+  let cls: BuildingClass = height >= HR ? 'high' : 'low'
   let floors = build(cls)
-  if (cls === 'low' && floors.reduce((s, f) => s + f.area, 0) >= EXTRA_LARGE_M2) {
+  if (!bb && cls === 'low' && floors.reduce((s, f) => s + f.area, 0) >= EXTRA_LARGE_M2) {
     cls = 'high'
     floors = build(cls)
   }
@@ -1180,8 +1440,17 @@ export function analyse(inp: Inputs): Analysis {
   if (err || !L.plane) return { limits: L, low: null, high: null, concepts: [], error: err ?? L.useBlocked }
   const low = buildEnvelope(inp, 'low', L.plane)
   const high = buildEnvelope(inp, 'high', L.plane)
-  const concepts = [lowRiseConcept(inp, L), towerConcept(inp, L)]
+  const concepts = [lowRiseConcept(inp, L), isBbsr(inp) ? bbsrTowerConcept(inp, L) : towerConcept(inp, L)]
   if (inp.design) concepts.push(designConcept(inp, L, inp.design, { low, high }))
+  if (isBbsr(inp)) {
+    // No height limit in the ODA Rules (only the airport map): draw the top step to just above the
+    // tallest concept, at least 48 m so the 40 m step shows.
+    const top = Math.max(48, ...concepts.map((c) => c.height + 6))
+    const last = high.bands[high.bands.length - 1]
+    last.z1 = Math.max(last.z0 + 3, Math.ceil(top))
+    high.maxHeight = high.bands.reduce((m, b) => (b.region.length ? Math.max(m, b.z1) : m), 0)
+    low.maxHeight = low.bands.reduce((m, b) => (b.region.length ? Math.max(m, b.z1) : m), 0)
+  }
   return { limits: L, low, high, concepts, error: null }
 }
 
