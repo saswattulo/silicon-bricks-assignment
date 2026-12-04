@@ -77,7 +77,7 @@ describe('Bhubaneswar concepts', () => {
     }
   }
 
-  it('the demo plot gives FAR 6 on Nandankanan Road (30 m)', () => {
+  it('the demo plot gives FAR 4 on a 12 m road in Jayadev Vihar', () => {
     const city = CITIES.bbsr
     const f = new LocalFrame([
       city.demoPlot.reduce((s, p) => s + p[0], 0) / 4,
@@ -86,9 +86,10 @@ describe('Bhubaneswar concepts', () => {
     const plot = ensureCCW(f.ringToLocal(city.demoPlot))
     const a = analyse({ city: 'bbsr', plot, roads: city.demoRoads, zone: 'BDA', type: 'condo', nearStation: false, bonusPct: 0 })
     expect(a.error).toBeNull()
-    expect(a.limits.plotArea).toBeGreaterThan(2400)
-    expect(a.limits.plotArea).toBeLessThan(2650)
-    expect(a.limits.farCap).toBe(6)
+    expect(a.limits.plotArea).toBeGreaterThan(2100)
+    expect(a.limits.plotArea).toBeLessThan(2300)
+    expect(a.limits.farCap).toBe(4)
+    for (const c of a.concepts.slice(0, 2)) expect(c.checks.filter((k) => k.pass === false)).toEqual([])
     // the envelope steps in: 4.5 m to 18 m, 6 m to 40 m, 9 m above
     expect(a.high!.bands.map((b) => b.sideSetback)).toEqual([4.5, 6, 9])
   })

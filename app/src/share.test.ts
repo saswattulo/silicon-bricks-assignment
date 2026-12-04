@@ -19,7 +19,7 @@ describe('share links', () => {
     expect(decodeShared(code)).toEqual({ ...s, city: 'bkk' })
   })
   it('keeps the city', () => {
-    const b: Shared = { ...s, city: 'bbsr', plot: [[85.8204, 20.3099], [85.8209, 20.3099], [85.8209, 20.3103]], deed: { unit: 'acre', rai: 0, ngan: 0, wah: 0, sqm: 0, acre: 0.62 } }
+    const b: Shared = { ...s, city: 'bbsr', plot: [[85.8185, 20.2981], [85.8189, 20.2980], [85.8190, 20.2984]], deed: { unit: 'acre', rai: 0, ngan: 0, wah: 0, sqm: 0, acre: 0.62 } }
     expect(decodeShared(encodeShared(b))).toEqual(b)
   })
   it('rejects broken or hostile codes', () => {

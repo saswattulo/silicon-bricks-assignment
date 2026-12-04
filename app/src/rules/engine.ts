@@ -744,8 +744,11 @@ export function towerConcept(inp: Inputs, L: Limits, opt: { side: number; hMax: 
   const grid = spec.grid ?? 0
   // On a structural grid, plate length is a whole number of bays.
   const snap = (len: number) => (grid > 0 ? Math.floor(len / grid + 1e-6) * grid : len)
+  // Bhubaneswar: keep the slab within the Table 6 ground-coverage cap for this setback row
+  const covPct = bb ? bbsrCoverage(Number.isFinite(opt.hMax) ? opt.hMax : 41, inp.type) : null
   for (let depth = D; depth >= Math.max(12, D * 0.6); depth -= 2) {
     if (ymax - ymin < depth) continue
+    const covLen = covPct === null ? Infinity : ((covPct / 100) * L.plotArea * 0.95) / depth
     for (let y0 = ymax - depth; y0 >= ymin - 1e-6; y0 -= 1) {
       let iv: [number, number][] | null = null
       for (let k = 0; k <= 6; k++) {
@@ -757,7 +760,7 @@ export function towerConcept(inp: Inputs, L: Limits, opt: { side: number; hMax: 
       if (!iv || !iv.length) continue
       for (const [x0, x1] of iv) {
         if (x1 - x0 < 12) continue
-        const len = snap(Math.min(spec.towerMaxLen, x1 - x0))
+        const len = snap(Math.min(spec.towerMaxLen, x1 - x0, covLen))
         if (len < 12) continue
         const cx = (x0 + x1) / 2
         cands.push({ y0, x0: cx - len / 2, x1: cx + len / 2, depth })
@@ -859,6 +862,13 @@ export function towerConcept(inp: Inputs, L: Limits, opt: { side: number; hMax: 
     podiumFloors = next
   }
 
+  if (best && bb) {
+    // Coverage caps the podium, so parking can run short: drop top floors until it is met.
+    const t = best
+    const trial = () =>
+      assemble(inp, L, { id: 'x', name: '', tagline: '', cls: 'high', blocks: [{ name: 'Podium', floors: t.podium }, { name: 'Tower', floors: t.tower }], surfaceParking: false, skipChecks: true })
+    for (let c = trial(); c.parkingProvided < c.parkingRequired && t.tower.length > 1; c = trial()) t.tower = t.tower.slice(0, -1)
+  }
   const blocks: Block[] = []
   if (best) {
     if (best.podium.length) blocks.push({ name: 'Podium', floors: best.podium })

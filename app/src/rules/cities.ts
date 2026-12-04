@@ -43,18 +43,19 @@ export const CITIES: Record<CityId, City> = {
     name: 'Bhubaneswar',
     country: 'India',
     zoneLabel: 'BDA development area',
-    center: [85.8207, 20.3101],
+    center: [85.81876, 20.29828],
     tzHours: 5.5,
-    // East side of Nandankanan Road, about 500 m south of NALCO Chhak. 50 m x 50 m, 2,500 m².
-    // The west edge sits ~23 m east of the OSM centre line of the northbound carriageway.
+    // Jayadev Vihar: a block of houses on the east side of a local road (OSM tertiary), 50 m along
+    // it and 44 m deep, about 2,200 m². The front edge is 9 m from the OSM centre line. Chosen
+    // because OpenStreetMap has the houses around it mapped, so the 3D context is full.
     demoPlot: [
-      [85.82045, 20.3099],
-      [85.82093, 20.3099],
-      [85.82093, 20.31035],
-      [85.82045, 20.31035],
+      [85.818477, 20.298148],
+      [85.818865, 20.297993],
+      [85.819052, 20.298406],
+      [85.818664, 20.298561],
     ],
-    demoRoads: [null, null, null, { width: 30, name: 'Nandankanan Road' }],
-    demoNote: 'Nandankanan Road, south of NALCO Chhak',
+    demoRoads: [null, null, null, { width: 12, name: 'Jayadev Vihar local road' }],
+    demoNote: 'Jayadev Vihar, among mapped houses',
     stationLabel: 'In a Transit Oriented Zone or Mixed Use Zone',
     rulesShort: 'Odisha Development Authorities (Planning and Building Standards) Rules 2020, as amended to 2025',
   },
