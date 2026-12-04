@@ -105,7 +105,7 @@ describe('Bhubaneswar concepts', () => {
     const roads = rect(50, 70).map((_, i) => (i === 0 ? { width: 12 } : null))
     const a = analyse({ plot: rect(50, 70), roads, zone: 'ย.8', type: 'condo', nearStation: false, bonusPct: 0 })
     expect(a.limits.farCap).toBe(6)
-    expect(a.limits.bbsr).toBeUndefined()
+    expect(a.limits.city).toBeUndefined()
     expect(a.concepts[0].checks.some((k) => k.source.includes('BKK'))).toBe(true)
   })
 })

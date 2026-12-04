@@ -4,11 +4,10 @@ import { jsPDF } from 'jspdf'
 import autoTable from 'jspdf-autotable'
 import type { Ring } from './geo/geom'
 import { dist } from './geo/geom'
-import { type Analysis, type BuildingType, type Concept, type Road, type SystemSpec, HIGH_RISE_M, TYPES, fmt, roadSetback } from './rules/engine'
+import { type Analysis, type BuildingType, type Concept, type Inputs, type Road, type SystemSpec, HIGH_RISE_M, TYPES, fmt, roadSetback } from './rules/engine'
 import { ACRE_M2, type DeedCheck } from './rules/deed'
 import { CITIES, type CityId } from './rules/cities'
-import { farForRoad } from './rules/bbsr'
-import { bbsrRuleRows } from './rules/bbsrSummary'
+import { rulesFor } from './rules/cityRegistry'
 
 export interface ReportInput {
   analysis: Analysis
@@ -126,16 +125,18 @@ export function buildReport(r: ReportInput): jsPDF {
   doc.setFillColor(...INK).rect(0, 0, W, 34, 'F')
   const bb = r.city === 'bbsr'
   const C = CITIES[r.city ?? 'bkk']
+  const R = rulesFor(r.city)
+  const inp: Inputs = { city: r.city, plot: r.plot, roads: r.roads, zone: C.zone, type: r.type, nearStation: r.nearStation, bonusPct: 0, system: r.system }
   doc.setFont('helvetica', 'bold').setFontSize(20).setTextColor(255, 255, 255).text(`Plot Envelope - ${C.name}`, M, 16)
   doc.setFont('helvetica', 'normal').setFontSize(10).setTextColor(249, 115, 22).text('Feasibility report: what the rules allow on this plot', M, 24)
   doc.setTextColor(220, 214, 205).setFontSize(8.5).text(new Date().toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short' }), W - M, 24, { align: 'right' })
   y = 42
   const best = a.concepts.filter((c) => !c.infeasible && c.checks.every((k) => k.pass !== false)).sort((x, y2) => y2.gfa - x.gfa)[0]
   table(null, [
-    bb
-      ? ['Area', 'Bhubaneswar Development Authority area; ODA (Planning and Building Standards) Rules 2020 as amended to 2025']
+    R
+      ? ['Area', `${C.zoneLabel}; ${C.rulesShort}`]
       : ['Zone', 'Y.8 (very high-density residential, brown), Bangkok Comprehensive Plan 2013 cl.15'],
-    ['Plot area (drawn)', `${fmt(r.plotArea)} m2  (${bb ? `${(r.plotArea / ACRE_M2).toFixed(4)} acre` : rai(r.plotArea)})`],
+    ['Plot area (drawn)', `${fmt(r.plotArea)} m2  (${bb ? `${(r.plotArea / ACRE_M2).toFixed(4)} acre` : r.city === 'sha' ? `${fmt(r.plotArea / 666.667, 2)} mu` : R ? `${fmt(r.plotArea * 10.7639)} sq ft` : rai(r.plotArea)})`],
     ['Building', `${TYPES[r.type].label}, ${r.system.name}`],
     ['Max floor area', `${fmt(L.gfaCap)} m2 (${L.gfaCapReason})`],
     ['Concepts', a.concepts.map((c) => `${c.name}: ${c.infeasible ? "doesn't fit" : c.checks.some((k) => k.pass === false) ? `${c.checks.filter((k) => k.pass === false).length} fail` : 'all pass'}`).join('\n')],
@@ -155,26 +156,27 @@ export function buildReport(r: ReportInput): jsPDF {
   // Plot and roads
   heading('1. Plot and road frontage')
   table(
-    ['Edge', 'Length', 'Faces a road?', 'Road width', bb ? 'Max FAR (Table 7)' : 'Road setback', 'Road name'],
+    ['Edge', 'Length', 'Faces a road?', 'Road width', R ? 'Front setback' : 'Road setback', 'Road name'],
     r.plot.map((p, i) => {
       const road = r.roads[i]
-      const col = road ? (bb ? fmt(farForRoad(road.width).max, 2) : `${fmt(roadSetback(road.width), 1)} m`) : '-'
+      const site = L.city?.site
+      const col = road ? (R && site ? `${fmt(R.setback(inp, site, i, Math.max(...a.concepts.map((c) => c.height), 0)), 1)} m` : `${fmt(roadSetback(road.width), 1)} m`) : '-'
       return [`${i + 1}`, `${fmt(dist(p, r.plot[(i + 1) % r.plot.length]), 1)} m`, road ? 'Yes' : 'No', road ? `${fmt(road.width, 1)} m` : '-', col, road?.name ?? '-']
     }),
   )
   para(`Corners (longitude, latitude): ${r.plotLL.map(([x, yy]) => `${yy.toFixed(6)}, ${x.toFixed(6)}`).join('; ')}`, 7.5, MUTED)
-  if (bb) para(`In a Transit Oriented or Mixed Use Zone: ${r.nearStation ? 'yes' : 'no'}. Structure: ${r.system.name}, ${fmt(r.system.typH, 1)} m floor to floor.`, 9)
+  if (R) para(`${C.stationLabel}: ${r.nearStation ? 'yes' : 'no'}. Structure: ${r.system.name}, ${fmt(r.system.typH, 1)} m floor to floor.`, 9)
   else para(`Within 500 m of a BTS/MRT platform: ${r.nearStation ? 'yes' : 'no'}. FAR bonus claimed: ${r.bonusPct}%. Structure: ${r.system.name}, ${fmt(r.system.typH, 1)} m floor to floor.`, 9)
 
   // Rules
   heading('2. What the rules allow')
-  if (bb)
+  if (R)
     table(
       ['Rule', 'Limit', 'Source'],
       [
-        ['Max floor area', `${fmt(L.gfaCap)} m2 (${L.gfaCapReason})`, 'ODA r.35, Table 7'],
-        ...bbsrRuleRows(a, r.type).map((x) => [x.label, x.detail ? `${x.limit}. ${x.detail}` : x.limit, x.source]),
-        ['Ground buildable', `Up to 12 m: ${fmt(a.low?.groundArea ?? 0)} m2; 15 to 18 m: ${fmt(a.high?.groundArea ?? 0)} m2`, 'from the envelopes'],
+        ['Max floor area', `${fmt(L.gfaCap)} m2 (${L.gfaCapReason})`, R.far(inp, L.city!.site, Infinity).source],
+        ...R.ruleRows(a, r.type).map((x) => [x.label, x.detail ? `${x.limit}. ${x.detail}` : x.limit, x.source]),
+        ['Ground buildable', `Low-rise: ${fmt(a.low?.groundArea ?? 0)} m2; high-rise: ${fmt(a.high?.groundArea ?? 0)} m2`, 'from the envelopes'],
       ],
       { columnStyles: { 0: { fontStyle: 'bold', cellWidth: 34 }, 2: { cellWidth: 40, textColor: MUTED } } },
     )
@@ -234,8 +236,8 @@ export function buildReport(r: ReportInput): jsPDF {
     doc.setPage(i)
     doc.setFont('helvetica', 'normal').setFontSize(7).setTextColor(...MUTED)
     doc.text(
-      bb
-        ? 'Pre-design feasibility only, not a permit check. Rules: ODA (Planning and Building Standards) Rules 2020, amended to 2025.'
+      R
+        ? `Pre-design feasibility only, not a permit check. Rules: ${C.rulesShort}.`
         : 'Pre-design feasibility only, not a permit check. Rules: Bangkok Comprehensive Plan 2013, BMA Building Control Ordinance 2544, MR33, MR55.',
       M,
       H - 7,

@@ -2,7 +2,7 @@
 import type { BuildingType, Design, Road } from './rules/engine'
 import type { CustomBuilding } from './rules/systems'
 import type { Deed } from './rules/deed'
-import type { CityId } from './rules/cities'
+import { CITIES, type CityId } from './rules/cities'
 
 export interface Shared {
   v: 1
@@ -39,7 +39,7 @@ export function decodeShared(code: string): Shared | null {
     s.roads = s.roads.map((r) => (r && isNum(r.width) ? { width: Math.max(2, Math.min(80, r.width)), name: String(r.name ?? 'Public road').slice(0, 80) } : null))
     if (!['condo', 'hotel', 'office'].includes(s.type)) return null
     if (typeof s.design !== 'object' || !s.design) return null
-    s.city = s.city === 'bbsr' ? 'bbsr' : 'bkk'
+    s.city = s.city && s.city in CITIES ? s.city : 'bkk'
     s.nearStation = !!s.nearStation
     s.bonusPct = isNum(s.bonusPct) ? Math.max(0, Math.min(20, s.bonusPct)) : 0
     s.systemId = String(s.systemId ?? 'rc')

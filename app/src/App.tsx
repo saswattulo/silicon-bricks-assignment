@@ -26,7 +26,8 @@ import './App.css'
 const CITY_KEY = 'plot-envelope.city.v1'
 function savedCity(): CityId {
   try {
-    return localStorage.getItem(CITY_KEY) === 'bbsr' ? 'bbsr' : 'bkk'
+    const v = localStorage.getItem(CITY_KEY) as CityId | null
+    return v && v in CITIES ? v : 'bkk'
   } catch {
     return 'bkk'
   }
@@ -57,7 +58,7 @@ export default function App() {
     const own = loadCustoms()
     return sh?.custom && !own.some((c) => c.id === sh.custom!.id) ? [...own, clampCustom(sh.custom)] : own
   })
-  const [deed, setDeed] = useState<Deed>(sh?.deed ? { ...EMPTY_DEED, ...sh.deed } : { ...EMPTY_DEED, unit: city === 'bbsr' ? 'acre' : 'thai' })
+  const [deed, setDeed] = useState<Deed>(sh?.deed ? { ...EMPTY_DEED, ...sh.deed } : { ...EMPTY_DEED, unit: CITIES[city].deedUnit })
   const [busy, setBusy] = useState('')
   const [theme, setThemeRaw] = useState<'light' | 'dark'>(() => {
     try {
@@ -103,7 +104,7 @@ export default function App() {
     () => customs.find((c) => c.id === systemId && c.use === type) ?? presetsFor(type).find((s) => s.id === systemId) ?? presetsFor(type)[0],
     [customs, systemId, type],
   )
-  const [nearStation, setNearStation] = useState(sh?.nearStation ?? city === 'bkk')
+  const [nearStation, setNearStation] = useState(sh?.nearStation ?? CITIES[city].stationDefault)
   const [bonusPct, setBonusPct] = useState(sh?.bonusPct ?? 0)
   const [mode, setMode] = useState<Mode>('view')
   const [conceptId, setConceptId] = useState(sh?.conceptId ?? 'tower')
@@ -120,7 +121,7 @@ export default function App() {
 
   const frame = useMemo(() => new LocalFrame(centroidLL(plot)), [plot])
   const inputs = useMemo(
-    () => ({ city, plot: ensureCCW(frame.ringToLocal(plot)), roads, zone: city === 'bbsr' ? ('BDA' as const) : ('ย.8' as const), type, nearStation, bonusPct: city === 'bbsr' ? 0 : bonusPct, system, design }),
+    () => ({ city, plot: ensureCCW(frame.ringToLocal(plot)), roads, zone: CITIES[city].zone, type, nearStation, bonusPct: city === 'bkk' ? bonusPct : 0, system, design }),
     [city, frame, plot, roads, type, nearStation, bonusPct, system, design],
   )
   const bundle = useMemo(() => ({ inputs, frame }), [inputs, frame])
@@ -181,7 +182,7 @@ export default function App() {
     const c = CITIES[id]
     setPlot(c.demoPlot)
     setRoads(c.demoRoads)
-    setNearStation(id === 'bkk')
+    setNearStation(c.stationDefault)
     setMode('view')
     const cam = { center: c.center, zoom: window.innerWidth < 860 ? 16.2 : 17, pitch: 58, bearing: -28 }
     if (fly === 'fly') mapRef.current?.flyTo(cam)
@@ -198,7 +199,7 @@ export default function App() {
       } catch {
         /* ignore */
       }
-      setDeed((d) => ({ ...d, unit: id === 'bbsr' ? (d.unit === 'thai' ? 'acre' : d.unit) : d.unit === 'acre' ? 'thai' : d.unit }))
+      setDeed((d) => ({ ...d, unit: d.unit === 'sqm' && CITIES[id].deedUnit !== 'sqm' ? 'sqm' : CITIES[id].deedUnit }))
       loadDemo(id, 'jump')
     },
     [city, loadDemo],
@@ -400,17 +401,8 @@ export default function App() {
           <details className="legend" open={window.innerWidth > 1100}>
             <summary>Legend</summary>
             <div className="legitems">
-            {city === 'bbsr' ? (
-              <>
-                <span><i style={{ background: '#0e9f6e' }} />Low-rise envelope (&lt;15 m)</span>
-                <span><i style={{ background: '#2563eb' }} />High-rise envelope (setback steps at 18 m and 40 m)</span>
-              </>
-            ) : (
-              <>
-                <span><i style={{ background: '#0e9f6e' }} />Low-rise envelope (&lt;23 m)</span>
-                <span><i style={{ background: '#2563eb' }} />High-rise envelope (2:1 road plane)</span>
-              </>
-            )}
+            <span><i style={{ background: '#0e9f6e' }} />{C.legend.low}</span>
+            <span><i style={{ background: '#2563eb' }} />{C.legend.high}</span>
             <span><i style={{ background: '#f4efe6', border: '1px solid #8a7f72' }} />Homes / rooms / offices</span>
             <span><i style={{ background: '#9aa3ad' }} />Parking</span>
             <span><i style={{ background: '#d9c49a' }} />Lobby</span>

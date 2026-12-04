@@ -1,6 +1,6 @@
-# Plot massing tool: Bangkok and Bhubaneswar
+# Plot massing tool: Bangkok, Bhubaneswar, Mumbai, Shanghai and San Francisco
 
-A browser tool that shows what can legally be built on a plot in Bangkok's ย.8 zone or in Bhubaneswar (Bhubaneswar Development Authority area, Odisha Development Authorities Rules 2020). A switch at the top of the panel picks the city. You draw any plot on a real 3D map, mark which edges face a road and pick a building type. The tool then works out the rules (FAR, open space ratio, setbacks, height limits), draws the allowed envelope in 3D among the real surrounding buildings, and checks concept designs against every rule, live as you change anything.
+A browser tool that shows what can legally be built on a plot in Bangkok's ย.8 zone, Bhubaneswar (Odisha Development Authorities Rules 2020), Mumbai (DCPR 2034), central Shanghai (the city's planning technical regulations) or San Francisco (Planning Code, RC-4 on Van Ness Avenue). A switch at the top of the panel picks the city. You draw any plot on a real 3D map, mark which edges face a road and pick a building type. The tool then works out the rules (FAR, open space ratio, setbacks, height limits), draws the allowed envelope in 3D among the real surrounding buildings, and checks concept designs against every rule, live as you change anything.
 
 - **Live (Vercel, with AI photo reading):** https://silicon-bricks-assignment-app.vercel.app/
 - **Mirror (GitHub Pages, no photo reading):** https://saswattulo.github.io/silicon-bricks-assignment/
@@ -69,7 +69,7 @@ Demo numbers (Thong Lo plot, 2,346 m², 25 m road, condo): max floor area 14,075
 | Rules | Own TypeScript rules engine (`app/src/rules/engine.ts`) |
 | AI photo reading | Vercel serverless function calling **Google Gemini** (`gemini-3.8-flash`, fallback `gemini-3.5-flash-lite`) or **OpenRouter** (`anthropic/claude-sonnet-5.5`), with a zod schema for structured output |
 | PDF | jsPDF and jspdf-autotable, generated in the browser |
-| Tests | Vitest (67 tests across the rules engine, the Bhubaneswar rule tables, deed check, structural systems, sun position, share links, photo reading and the in-browser picture reader) |
+| Tests | Vitest (87 tests across the rules engine, the rule tables and demo plots of every city, deed check, structural systems, sun position, share links, photo reading and the in-browser picture reader) |
 | Hosting | Vercel (main deploy, with the API function); GitHub Pages via GitHub Actions (static mirror) |
 
 ## 5. Architecture
@@ -80,8 +80,13 @@ app/
   src/
     rules/engine.ts         Rules, envelopes, concept generation, independent checks
     rules/zones.ts          FAR / OSR per zone (2013 Bangkok Comprehensive Plan)
+    rules/cityRules.ts      The interface every city other than Bangkok implements
+    rules/cityRegistry.ts   Which rule set each city uses
     rules/bbsr.ts           Bhubaneswar tables: ODA Rules 2020 FAR, setbacks, coverage, access, parking
-    rules/bbsrSummary.ts    Bhubaneswar "what the rules allow" rows for the panel and PDF
+    rules/bbsrRules.ts      Bhubaneswar rule set and "what the rules allow" rows
+    rules/mumbai.ts         Mumbai: DCPR 2034 FSI, open spaces, height line, parking
+    rules/shanghai.ts       Shanghai: Technical Regulations density, FAR, setbacks, height line, parking
+    rules/sf.ts             San Francisco: RC-4 / Van Ness SUD FAR, height, rear yard, open space
     rules/cities.ts         City list: demo plot, map start, time zone, wording
     rules/systems.ts        Structural system presets and custom buildings
     rules/deed.ts           Title deed area conversion and comparison
@@ -191,7 +196,7 @@ The full list with legal sources is in [`docs/DECISIONS.md`](docs/DECISIONS.md).
 
 ## 9. Known limitations
 
-- Two rule sets: Bangkok's ย.8 zone, and the Bhubaneswar Development Authority area under the ODA Rules 2020 (see [`docs/DECISIONS.md`](docs/DECISIONS.md) §6 for what is and is not modelled there). Other Bangkok zones appear only as a FAR/OSR comparison.
+- Five rule sets: Bangkok's ย.8 zone, Bhubaneswar (ODA Rules 2020), Mumbai (DCPR 2034), Shanghai inside the Inner Ring, and San Francisco RC-4 in the Van Ness Special Use District. See [`docs/DECISIONS.md`](docs/DECISIONS.md) §6 to §9 for what is and is not modelled in each. Other Bangkok zones appear only as a FAR/OSR comparison.
 - The zone is not looked up; the user confirms it on the BMA map.
 - Road widths are user-confirmed estimates, and there is no road-widening line.
 - Height is measured to the roof slab; parapets and lift overruns are ignored, as the law allows.

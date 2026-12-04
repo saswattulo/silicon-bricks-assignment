@@ -15,8 +15,8 @@ import {
 } from '../rules/engine'
 import { FAR_TABLE } from '../rules/zones'
 import { CITY_LIST, CITIES, type CityId } from '../rules/cities'
-import { bbsrSetback, FAR_BY_ROAD } from '../rules/bbsr'
-import { bbsrRuleRows } from '../rules/bbsrSummary'
+import { rulesFor } from '../rules/cityRegistry'
+import { ZONES } from '../rules/zones'
 import { ACRE_M2 } from '../rules/deed'
 import type { CustomBuilding } from '../rules/systems'
 import BuildingSystem from './BuildingSystem'
@@ -106,6 +106,7 @@ export default function Panel(p: Props) {
     document.querySelector('.panel')?.scrollTo({ top: 0 })
   }
   const bb = p.city === 'bbsr'
+  const R = rulesFor(p.city)
   const C = CITIES[p.city]
   const roadsCount = p.roads.filter(Boolean).length
   const active = a?.concepts.find((c) => c.id === p.conceptId)
@@ -173,15 +174,15 @@ export default function Panel(p: Props) {
         <>
           <section>
             <h2>Your plot</h2>
-            {bb ? (
+            {R ? (
               <div className="zone">
-                <div className="chip" style={{ background: '#b45309' }}>BDA</div>
+                <div className="chip" style={{ background: ZONES[C.zone].colour }}>{C.zone}</div>
                 <div>
-                  <b>Bhubaneswar Development Authority area</b>
+                  <b>{C.zoneLabel}</b>
                   <div className="muted">
-                    FAR {L?.bbsr ? `${fmt(L.bbsr.base, 1)} to ${fmt(L.bbsr.max, 1)}` : 'by road width'} · ODA Rules 2020 ·{' '}
-                    <a href="https://www.bda.gov.in/" target="_blank" rel="noreferrer">
-                      check land use on BDA CDP
+                    FAR {L?.city ? (L.city.base < L.city.max ? `${fmt(L.city.base, 2)} to ${fmt(L.city.max, 2)}` : fmt(L.city.max, 2)) : 'by the rules'} ·{' '}
+                    <a href={C.zoneLink.href} target="_blank" rel="noreferrer">
+                      {C.zoneLink.text}
                     </a>
                   </div>
                 </div>
@@ -204,7 +205,15 @@ export default function Panel(p: Props) {
               <div>
                 <span>Area</span>
                 <b>{fmt(p.plotArea)} m²</b>
-                <em>{bb ? `${(p.plotArea / ACRE_M2).toFixed(3)} acre · ${fmt(p.plotArea / (ACRE_M2 / 100), 1)} decimal` : rai(p.plotArea)}</em>
+                <em>
+                  {bb
+                    ? `${(p.plotArea / ACRE_M2).toFixed(3)} acre · ${fmt(p.plotArea / (ACRE_M2 / 100), 1)} decimal`
+                    : p.city === 'sha'
+                      ? `${fmt(p.plotArea / 666.667, 2)} mu`
+                      : p.city === 'bkk'
+                        ? rai(p.plotArea)
+                        : `${fmt(p.plotArea * 10.7639)} sq ft`}
+                </em>
               </div>
               <div>
                 <span>Corners</span>
@@ -222,7 +231,7 @@ export default function Panel(p: Props) {
               <button onClick={p.resetDemo} title={C.demoNote}>Demo plot</button>
             </div>
             <details className="fold" open={p.deed.rai + p.deed.ngan + p.deed.wah + p.deed.sqm + (p.deed.acre ?? 0) > 0}>
-              <summary>{bb ? 'Check against the RoR or sale deed' : 'Check against the title deed'}</summary>
+              <summary>{bb ? 'Check against the RoR or sale deed' : p.city === 'bkk' ? 'Check against the title deed' : `Check against the ${C.deedLabel.toLowerCase()}`}</summary>
               <DeedInput deed={p.deed} setDeed={p.setDeed} drawnM2={p.plotArea} farCap={L?.farCap ?? null} city={p.city} />
             </details>
           </section>
@@ -266,7 +275,7 @@ export default function Panel(p: Props) {
                           }}
                         />
                         <span className="muted">
-                          {bb ? `m wide · FAR up to ${fmt(FAR_BY_ROAD.reduce((m, x) => (r.width >= x.minRoad ? x.max : m), 1.5), 1)}` : `m wide · setback ${fmt(roadSetback(r.width), 1)} m`}
+                          {p.city === 'bkk' ? `m wide · setback ${fmt(roadSetback(r.width), 1)} m` : 'm wide'}
                         </span>
                       </div>
                     )}
@@ -307,7 +316,8 @@ export default function Panel(p: Props) {
               Extra FAR (+25%, or +40% for offices and hotels) needs a plot over 2,000 m² on a road of 18 m or more, with zero-discharge drainage on site (ODA rule 35(5)).
             </p>
           )}
-          {!bb && (
+          {C.stationHelp && <p className="muted small">{C.stationHelp}</p>}
+          {p.city === 'bkk' && (
           <label className="slider">
             <span>
               FAR bonus claimed <b>{p.bonusPct}%</b>
@@ -323,7 +333,7 @@ export default function Panel(p: Props) {
       {a?.error && <div className="error">{a.error}</div>}
       {!a && <div className="error">This plot shape could not be analysed. Try moving a corner.</div>}
 
-      {!building && tab === 'rules' && a && L && !a.error && bb && (
+      {!building && tab === 'rules' && a && L && !a.error && R && (
         <section>
           <h2>What the rules allow</h2>
           <div className="bigstat">
@@ -333,7 +343,7 @@ export default function Panel(p: Props) {
           </div>
           <table className="rules">
             <tbody>
-              {bbsrRuleRows(a, p.type).map((r) => (
+              {R.ruleRows(a, p.type).map((r) => (
                 <tr key={r.label}>
                   <td>{r.label}</td>
                   <td>
@@ -347,27 +357,30 @@ export default function Panel(p: Props) {
                 <td>Buildable ground</td>
                 <td>
                   <span className="dot" style={{ background: '#0e9f6e' }} />
-                  up to 12 m {fmt(a.low?.groundArea ?? 0)} m² ({fmt(bbsrSetback(12), 0)} m setback) · <span className="dot" style={{ background: '#2563eb' }} />
-                  15 to 18 m {fmt(a.high?.groundArea ?? 0)} m² ({fmt(bbsrSetback(16), 1)} m)
+                  low-rise {fmt(a.low?.groundArea ?? 0)} m² · <span className="dot" style={{ background: '#2563eb' }} />
+                  high-rise {fmt(a.high?.groundArea ?? 0)} m²
+                  <div className="muted small">Ground inside the setbacks, before any coverage cap</div>
                 </td>
               </tr>
             </tbody>
           </table>
-          <details className="fold">
-            <summary>FAR by road width (Table 7)</summary>
-            <div className="fartable">
-              {FAR_BY_ROAD.map((z) => (
-                <span key={z.label} className={L.bbsr?.rowLabel === z.label ? 'on' : ''}>
-                  {z.label}: FAR {z.max}
-                </span>
-              ))}
-            </div>
-          </details>
+          {R.table && (
+            <details className="fold">
+              <summary>{R.table.title}</summary>
+              <div className="fartable">
+                {R.table.rows.map((z) => (
+                  <span key={z.label} className={L.city?.rowLabel.includes(`"${z.label}"`) ? 'on' : ''}>
+                    {z.label}: {z.value}
+                  </span>
+                ))}
+              </div>
+            </details>
+          )}
           {next('designs', 'Next: see the designs')}
         </section>
       )}
 
-      {!building && tab === 'rules' && a && L && !a.error && !bb && (
+      {!building && tab === 'rules' && a && L && !a.error && !R && (
         <section>
           <h2>What the rules allow</h2>
           <div className="bigstat">

@@ -2,7 +2,7 @@
 // Bangkok Comprehensive Plan B.E. 2556 (2013), clauses 8-22.
 // Read clause by clause from the regulation text; see docs/DECISIONS.md §2.
 
-export type ZoneCode = 'ย.8' | 'BDA'
+export type ZoneCode = 'ย.8' | 'BDA' | 'MCGM' | 'SH' | 'RC-4'
 
 export interface UseLimit {
   /** Floor-area / room band upper bound (inclusive). Infinity = open ended. */
@@ -27,6 +27,23 @@ export interface Zone {
   office: UseLimit[]
   condo: { note: string }
 }
+
+// Placeholders for the other cities: their FAR, setbacks and parking come from their own rule
+// files (mumbai.ts, shanghai.ts, sf.ts); only plantedShareOfOpen is read from here.
+const placeholder = (code: ZoneCode, nameEn: string, colour: string): Zone => ({
+  code,
+  nameTh: '',
+  nameEn,
+  colour,
+  clause: 0,
+  far: 1,
+  osrPct: 0,
+  plantedShareOfOpen: 0.5,
+  publicOpenSpaceBonus: false,
+  hotel: { freeRooms: Infinity, minRoad: 0 },
+  office: [{ upTo: Infinity, minRoad: 0 }],
+  condo: { note: '' },
+})
 
 export const ZONES: Record<ZoneCode, Zone> = {
   'ย.8': {
@@ -70,6 +87,9 @@ export const ZONES: Record<ZoneCode, Zone> = {
     office: [{ upTo: Infinity, minRoad: 12 }],
     condo: { note: 'Apartments are a principal use in residential and mixed use zones.' },
   },
+  MCGM: placeholder('MCGM', 'Greater Mumbai (DCPR 2034)', '#9333ea'),
+  SH: placeholder('SH', 'Shanghai central city (planning technical regulations)', '#dc2626'),
+  'RC-4': placeholder('RC-4', 'RC-4 Residential-Commercial, High Density, Van Ness SUD', '#0891b2'),
 }
 
 /** Context: the whole 2013 brown/red family, shown for comparison only. */
